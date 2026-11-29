@@ -38,7 +38,10 @@ def dispatch(binding, packet):
     method = packet.get("method")
     params = packet.get("params", {})
     if method == "initialize":
-        return {"protocolVersion": "2025-03-26", "capabilities": {"tools": {}},
+        requested = params.get("protocolVersion") if isinstance(params, dict) else None
+        supported = ("2025-03-26", "2025-06-18", "2025-11-25")
+        return {"protocolVersion": requested if requested in supported else supported[-1],
+                "capabilities": {"tools": {}},
                 "serverInfo": {"name": "daimon-home", "version": "0.1.0"}}
     if method == "ping":
         return {}

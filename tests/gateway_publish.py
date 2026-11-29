@@ -7,63 +7,11 @@ import shlex
 import subprocess
 import sys
 from threading import Thread
-from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 TITLE = "Synthetic publication"
 ANSWER = "Home publisher returned its receipt."
-PARAMS = {
-    "type": "object",
-    "properties": {
-        "title": {"type": "string"},
-        "content": {"type": "string"},
-        "readers": {"type": "array", "items": {"type": "string"}},
-    },
-    "required": ["title", "content", "readers"],
-    "additionalProperties": False,
-}
-ARGS = {"title": TITLE, "content": "The same publication", "readers": ["reader"]}
-
-
-def serve_tool(path):
-    binding = json.loads(path.read_text())
-    base = urlsplit(binding["base"])
-    assert base.scheme == "http" and base.hostname == "127.0.0.1" and base.port
-    assert not any((base.path, base.query, base.fragment, base.username, base.password))
-    headers = {"Authorization": "Bearer " + binding["token"]}
-    receipt = Path(binding["receipt"])
-    for line in sys.stdin:
-        packet = json.loads(line)
-        if "id" not in packet:
-            continue
-        match packet["method"]:
-            case "initialize":
-                result = {
-                    "protocolVersion": packet["params"]["protocolVersion"],
-                    "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "synthetic-home-publisher", "version": "1.0.0"},
-                }
-            case "tools/list":
-                result = {"tools": [{"name": "publish", "description": "Publish to the daimon's Home",
-                                     "inputSchema": PARAMS}]}
-            case "tools/call":
-                assert packet["params"]["name"] == "publish"
-                args = packet["params"]["arguments"]
-                assert args == ARGS
-                with urlopen(Request(binding["base"] + "/resources/pair-home", headers=headers), timeout=5) as read:
-                    revision = json.load(read)["revision"]
-                body = json.dumps({"target": "pair-home", "expectedRevision": revision,
-                                   "idempotencyKey": "gateway-synthetic-daimon",
-                                   "args": {"kind": "note", **args}}).encode()
-                with urlopen(Request(binding["base"] + "/actions/home.publish", body,
-                                     headers={**headers, "Content-Type": "application/json"}), timeout=5) as write:
-                    published = json.load(write)
-                with receipt.open("x") as output:
-                    json.dump(published, output)
-                result = {"content": [{"type": "text", "text": json.dumps(published)}]}
-            case _:
-                result = {}
-        print(json.dumps({"jsonrpc": "2.0", "id": packet["id"], "result": result}), flush=True)
+ARGS = {"kind": "note", "title": TITLE, "content": "The same publication", "readers": ["reader"]}
 
 
 class Provider(BaseHTTPRequestHandler):
@@ -84,7 +32,7 @@ class Provider(BaseHTTPRequestHandler):
                 self.server.called = True
                 item = {"id": "fixture-publish", "type": "function_call",
                         "name": selected["name"] if selected else "publish",
-                        "call_id": "fixture-call", "arguments": json.dumps(ARGS)}
+                        "call_id": "fixture-call", "arguments": json.dumps(self.server.publish_args)}
                 if namespace:
                     item["namespace"] = namespace["name"]
             else:
@@ -111,14 +59,21 @@ class Provider(BaseHTTPRequestHandler):
             self.send_error(400)
 
 
-def qualify(checkout, gateway, codex, binding):
+def qualify(checkout, gateway, codex, binding, receipt):
     sys.path.insert(0, str(Path(checkout) / "tests"))
     from questions_io import Journey
 
     journey = Journey(str(Path(gateway).resolve()), "complete")
+    selected = json.loads(binding.read_text())
+    request = Request(selected["base"] + "/resources/" + selected["home"],
+                      headers={"Authorization": "Bearer " + selected["token"]})
+    with urlopen(request, timeout=5) as response:
+        revision = json.load(response)["revision"]
     with ThreadingHTTPServer(("127.0.0.1", 0), Provider) as provider:
         provider.called = False
         provider.failure = None
+        provider.publish_args = {"expectedRevision": revision, "idempotencyKey": "gateway-synthetic-daimon",
+                                 "args": ARGS}
         thread = Thread(target=provider.serve_forever, daemon=True)
         thread.start()
         try:
@@ -140,7 +95,9 @@ request_max_retries = 0
 stream_max_retries = 0
 [mcp_servers.home]
 command = {json.dumps(sys.executable)}
-args = {json.dumps([str(Path(__file__).resolve()), '--mcp', str(binding.resolve())])}
+args = {json.dumps(["-m", "daimon_home.publisher", str(binding.resolve())])}
+[mcp_servers.home.env]
+PYTHONPATH = {json.dumps(str(Path(__file__).resolve().parents[1]))}
 [mcp_servers.home.tools.publish]
 approval_mode = "approve"
 ''')
@@ -161,8 +118,12 @@ approval_mode = "approve"
                 ANSWER in message.get("text", "") and message.get("message_thread_id") == 7
                 for message, _ in journey.messages), seconds=30)
             assert provider.called and not provider.failure, provider.failure
-            receipt = Path(json.loads(binding.read_text())["receipt"])
-            assert json.loads(receipt.read_text())["result"]["ref"]
+            with urlopen(request, timeout=5) as response:
+                publications = json.load(response)["data"]["publications"]
+            saved, = [entry for entry in publications if entry["title"] == TITLE]
+            assert saved["author"] == selected["actor"]
+            with receipt.open("x") as output:
+                json.dump({"result": {"ref": saved["ref"], "edition": saved["edition"]}}, output)
             journey.wait(lambda: journey.row("SELECT status,assistant_text FROM turns") ==
                          [('completed', ANSWER)], seconds=5)
             print("Gateway received one native turn that used the daimon's Home publication tool.")
@@ -177,7 +138,4 @@ approval_mode = "approve"
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "--mcp":
-        serve_tool(Path(sys.argv[2]))
-    else:
-        qualify(*sys.argv[1:4], Path(sys.argv[4]))
+    qualify(*sys.argv[1:4], Path(sys.argv[4]), Path(sys.argv[5]))

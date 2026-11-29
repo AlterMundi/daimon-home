@@ -9,11 +9,12 @@ from secrets import token_urlsafe
 import stat
 from tempfile import NamedTemporaryFile
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from .registry import Registry, encoded, token_digest
 from .server import MANIFEST
+from .surface import CATALOG, SURFACE
 
 LIMIT = 32 * 1024
 HASH = re.compile(r"[0-9a-f]{64}")
@@ -161,12 +162,16 @@ def run(action, spec, secret, root):
         base = spec["home_url"]
         check(http(base, "/daimon-app.json") == MANIFEST, "home_manifest_mismatch")
         ref = quote(spec["home_ref"], safe="")
+        surface = "/surfaces/" + SURFACE + "?" + urlencode({"ref": spec["home_ref"], "catalog": CATALOG})
         for role in actor:
             who = http(base, "/access/self", secret[role])
             check(who == {"home": spec["home_ref"], "actor": actor[role], "role": role}, "home_actor_mismatch")
             resource = http(base, "/resources/" + ref, secret[role])
             check(resource["ref"] == spec["home_ref"] and resource["type"] == "home"
                   and bool(resource["revision"]), "home_resource_mismatch")
+            snapshot = http(base, surface, secret[role])
+            check(snapshot["ref"] == spec["home_ref"] and bool(snapshot["revision"])
+                  and bool(snapshot["messages"]), "home_surface_mismatch")
         for token in (None, token_urlsafe(32)):
             http(base, "/resources/" + ref, token, expected=401)
         result["state"] = "verified"
