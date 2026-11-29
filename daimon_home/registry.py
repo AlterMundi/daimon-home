@@ -1,0 +1,189 @@
+"""One pair's confirmed publication state and authorization."""
+from contextlib import contextmanager
+from hashlib import sha256
+import json
+import sqlite3
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+
+class Failure(Exception):
+    def __init__(self, status, reason):
+        super().__init__(reason)
+        self.status = status
+        self.reason = reason
+
+
+def encoded(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+
+
+def token_digest(value):
+    return sha256(value.encode()).hexdigest()
+
+
+def require(condition):
+    if not condition:
+        raise Failure(400, "invalid")
+
+
+class Registry:
+    def __init__(self, path, identity):
+        self.path = path
+        require(isinstance(identity, dict) and set(identity) == {"home", "actors"})
+        self.home = identity["home"]
+        actors = identity["actors"]
+        require(isinstance(self.home, str) and 0 < len(self.home) <= 100 and "/" not in self.home)
+        require(isinstance(actors, dict) and 2 <= len(actors) <= 64)
+        self.actors = {}
+        for actor, details in actors.items():
+            require(isinstance(actor, str) and 0 < len(actor) <= 120)
+            require(isinstance(details, dict) and set(details) == {"role", "sha256"})
+            digest = details["sha256"]
+            require(isinstance(digest, str) and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest))
+            require(digest not in self.actors and details["role"] in {"human", "daimon", "reader"})
+            self.actors[digest] = (actor, details["role"])
+        require(sorted(role for _, role in self.actors.values() if role != "reader") == ["daimon", "human"])
+        self.readers = {actor for actor, role in self.actors.values() if role == "reader"}
+        with self.connection(write=True) as db:
+            db.execute("CREATE TABLE IF NOT EXISTS home (id INTEGER PRIMARY KEY CHECK (id=1), ref TEXT, revision TEXT)")
+            db.execute("CREATE TABLE IF NOT EXISTS publications (ref TEXT PRIMARY KEY, selected TEXT, grants TEXT)")
+            db.execute("CREATE TABLE IF NOT EXISTS editions (ref TEXT PRIMARY KEY, publication TEXT, author TEXT, body TEXT, grants TEXT)")
+            db.execute("CREATE TABLE IF NOT EXISTS receipts (actor TEXT, action TEXT, key TEXT, body TEXT, result TEXT, PRIMARY KEY(actor, action, key))")
+            db.execute("INSERT OR IGNORE INTO home VALUES(1, ?, ?)", (self.home, uuid4().hex))
+            require(db.execute("SELECT ref FROM home").fetchone()[0] == self.home)
+
+    @contextmanager
+    def connection(self, write=False):
+        db = sqlite3.connect(self.path, timeout=5)
+        db.row_factory = sqlite3.Row
+        try:
+            with db:
+                db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+                yield db
+        finally:
+            db.close()
+
+    def actor(self, header):
+        if not header or not header.startswith("Bearer ") or len(header) > 512:
+            raise Failure(401, "forbidden")
+        actor = self.actors.get(token_digest(header[7:]))
+        if not actor:
+            raise Failure(401, "forbidden")
+        return actor
+
+    def allowed(self, actor, grants=None, write=False):
+        name, role = actor
+        if role != "reader":
+            return
+        if write or (grants is not None and name not in grants):
+            raise Failure(403, "forbidden")
+
+    def entries(self, db, actor):
+        rows = db.execute(
+            "SELECT p.ref, p.selected, p.grants, e.grants AS edition_grants, e.body, e.author FROM publications p "
+            "JOIN editions e ON p.selected=e.ref ORDER BY p.rowid"
+        )
+        result = []
+        for row in rows:
+            grants = json.loads(row["grants"])
+            try:
+                self.allowed(actor, grants)
+                self.allowed(actor, json.loads(row["edition_grants"]))
+            except Failure:
+                continue
+            result.append(dict(ref=row["ref"], edition=row["selected"], author=row["author"], **json.loads(row["body"])))
+        return result
+
+    def snapshot(self, db, actor):
+        entries = self.entries(db, actor)
+        # A reader cannot observe a revision caused solely by hidden content.
+        revision = (db.execute("SELECT revision FROM home").fetchone()[0]
+                    if actor[1] != "reader" else token_digest(encoded(entries)))
+        return {"ref": self.home, "type": "home", "revision": revision, "data": {"publications": entries}}
+
+    def read(self, actor, ref):
+        with self.connection() as db:
+            if ref == self.home:
+                return self.snapshot(db, actor)
+            row = db.execute(
+                "SELECT e.*, p.grants AS current_grants FROM editions e JOIN publications p "
+                "ON e.publication=p.ref WHERE e.ref=? OR (p.ref=? AND e.ref=p.selected)", (ref, ref)
+            ).fetchone()
+            if not row:
+                raise Failure(403 if actor[1] == "reader" else 404, "forbidden" if actor[1] == "reader" else "invalid")
+            self.allowed(actor, json.loads(row["current_grants"]))
+            self.allowed(actor, json.loads(row["grants"]))
+            return {"ref": ref, "type": "publication", "revision": row["ref"],
+                    "data": dict(**json.loads(row["body"]), author=row["author"])}
+
+    def grant_list(self, value):
+        require(isinstance(value, list) and len(value) <= 32 and all(isinstance(x, str) for x in value))
+        require(len(set(value)) == len(value) and set(value) <= self.readers)
+        return sorted(value)
+
+    def apply(self, actor, action, command):
+        self.allowed(actor, write=True)
+        require(isinstance(command, dict) and set(command) == {"target", "expectedRevision", "idempotencyKey", "args"})
+        key, expected, args = (command[k] for k in ("idempotencyKey", "expectedRevision", "args"))
+        require(command["target"] == self.home and isinstance(key, str) and 0 < len(key) <= 128
+                and isinstance(expected, str) and len(expected) <= 128 and isinstance(args, dict))
+        body = token_digest(encoded(command))
+        with self.connection(write=True) as db:
+            previous = db.execute("SELECT body, result FROM receipts WHERE actor=? AND action=? AND key=?",
+                                  (actor[0], action, key)).fetchone()
+            if previous:
+                if previous["body"] != body:
+                    raise Failure(409, "invalid")
+                return json.loads(previous["result"])
+            if expected != self.snapshot(db, actor)["revision"]:
+                raise Failure(409, "stale")
+            if db.execute("SELECT COUNT(*) FROM receipts").fetchone()[0] >= 1024:
+                raise Failure(409, "capacity")
+            if action == "home.publish":
+                result = self.publish(db, actor, args)
+            else:
+                require(action == "home.set-readers" and set(args) == {"publication", "readers"})
+                require(isinstance(args["publication"], str))
+                grants = self.grant_list(args["readers"])
+                row = db.execute("UPDATE publications SET grants=? WHERE ref=?",
+                                 (encoded(grants), args["publication"]))
+                require(row.rowcount == 1)
+                result = {"ref": args["publication"]}
+            revision = uuid4().hex
+            response = {"ok": True, "revision": revision, "result": result}
+            db.execute("UPDATE home SET revision=?", (revision,))
+            db.execute("INSERT INTO receipts VALUES(?, ?, ?, ?, ?)", (actor[0], action, key, body, encoded(response)))
+            return response
+
+    def publish(self, db, actor, args):
+        fields = {"title", "kind", "content"}
+        require(fields <= set(args) <= fields | {"publication", "readers"})
+        content, kind, title = (args[k] for k in ("content", "kind", "title"))
+        require(isinstance(title, str) and 0 < len(title.strip()) <= 120 and len(title) <= 120)
+        require(isinstance(content, str) and 0 < len(content.strip()) <= 4096 and len(content) <= 4096)
+        require(kind in ("note", "link"))
+        if kind == "link":
+            try:
+                parsed = urlsplit(content)
+                require(parsed.scheme == "https" and parsed.hostname and parsed.username is None
+                        and parsed.password is None and not any(ord(c) < 33 or c == "\\" for c in content))
+                parsed.port
+            except ValueError as error:
+                raise Failure(400, "invalid") from error
+        ref, edition = args.get("publication"), uuid4().hex
+        if "publication" in args:
+            require(isinstance(ref, str) and "readers" not in args)
+            previous = db.execute("SELECT grants FROM publications WHERE ref=?", (ref,)).fetchone()
+            require(previous is not None)
+            grants = previous["grants"]
+            db.execute("UPDATE publications SET selected=? WHERE ref=?", (edition, ref))
+        else:
+            require("readers" in args)
+            if db.execute("SELECT COUNT(*) FROM publications").fetchone()[0] >= 32:
+                raise Failure(409, "capacity")
+            ref, grants = uuid4().hex, encoded(self.grant_list(args["readers"]))
+            db.execute("INSERT INTO publications VALUES(?, ?, ?)", (ref, edition, grants))
+        db.execute("INSERT INTO editions VALUES(?, ?, ?, ?, ?)",
+                   (edition, ref, actor[0], encoded({k: args[k] for k in fields}), grants))
+        return {"ref": ref, "edition": edition}

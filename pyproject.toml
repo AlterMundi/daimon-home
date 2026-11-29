@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "daimon-home"
+version = "0.1.0"
+description = "A pair-owned publication registry and DAC v0 application"
+requires-python = ">=3.11"
+
+[project.scripts]
+daimon-home-dac = "daimon_home.server:main"
+
+[tool.setuptools]
+packages = ["daimon_home"]
