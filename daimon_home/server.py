@@ -104,6 +104,8 @@ def serve(registry, address=("127.0.0.1", 0)):
                 if self.command == "GET" and path in ("/daimon-app.json", *SCHEMAS):
                     return self.send(200, MANIFEST if path == "/daimon-app.json" else SCHEMAS[path])
                 actor = registry.actor(self.headers.get("Authorization"))
+                if self.command == "GET" and path == "/access/self":
+                    return self.send(200, {"home": registry.home, "actor": actor[0], "role": actor[1]})
                 if self.command == "GET":
                     if path.startswith("/resources/"):
                         return self.send(200, registry.read(actor, unquote(path[len("/resources/"):])))
