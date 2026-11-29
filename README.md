@@ -57,8 +57,13 @@ reader sharing. The first web fixture uses Proyección's real browser renderer.
 With `HOLODECK_CHECKOUT` set to a checkout containing the H1 house mount,
 the same test also uses the real Holodeck route and browser panel. It asserts
 snapshot parity, visitor filtering, and removal when a grant is revoked.
-This optional run still uses direct HTTP for the synthetic daimon. The
-separate Gateway transport must be qualified before claiming the full journey.
+The combined CI journey gives a disposable Gateway topic an MCP publication
+tool bound to the synthetic daimon's Home credential. The real native tool
+runs against the same loopback Home registry; the synthetic provider never
+contacts OpenAI. The browser verifies the retained author, reader visibility
+and revocation on both mounts. Set `GATEWAY_CHECKOUT`, `GATEWAY_BINARY` and
+`CODEX_BINARY` to run this path locally. With those variables absent the
+browser test retains its direct HTTP baseline.
 See the [pair migration design](docs/pair-migration.md) for staged adoption.
 
 ## Verification
@@ -72,5 +77,5 @@ The HTTP suite uses two independent publishers and two reader identities,
 a temporary store, exact version reads, revisions and revocation. The browser
 suite runs the Home and Proyección servers on disposable loopback ports with
 synthetic credentials. It checks a daimon's typed HTTP write, a human's actual
-surface action and live removal of a revoked publication. The direct test
-publisher here does not exercise Gateway.
+surface action and live removal of a revoked publication. The default direct test
+publisher is the no-Gateway baseline.

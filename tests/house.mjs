@@ -4,12 +4,14 @@ import {once} from 'node:events';
 import {join, resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
+export const fixtureBeing = 'dm:being:v1:' + 'A'.repeat(43);
+
 export async function openHouse(checkout, directory, requestHome) {
   const moduleAt = path => import(pathToFileURL(join(resolve(checkout), 'src', path)));
   const [{createHolodeck}, {houseId}, {RoomStore}] = await Promise.all([
     moduleAt('server.mjs'), moduleAt('houses.mjs'), moduleAt('room-store.mjs'),
   ]);
-  const owner = 'dm:being:v1:' + 'A'.repeat(43);
+  const owner = fixtureBeing;
   const homeRef = 'home:' + 'a'.repeat(32);
   const house = houseId(owner);
   const room = 'home-fixture';
