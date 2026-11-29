@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: AlterMundi/proyeccion
-          ref: ac16e4f7df06ebbb183dc8f8e62fe1b5d56bedee
+          ref: 7e123976a9d84c890cd65b1940c8421e45060784
           path: .proyeccion
           persist-credentials: false
       - uses: actions/setup-node@v4
@@ -27,7 +27,32 @@ jobs:
         working-directory: .proyeccion
       - run: npx playwright-core install --with-deps chromium
         working-directory: .proyeccion
+      - uses: actions/checkout@v4
+        with:
+          repository: AlterMundi/holodeck
+          ref: 6159e54c80ade3ba4d6617a3ecb4fcfeb41f2efe
+          path: .holodeck
+          persist-credentials: false
+      - run: npm ci
+        working-directory: .holodeck
+      - uses: actions/checkout@v4
+        with:
+          repository: AlterMundi/DaimonApp
+          ref: bcbd919f3c7b2ebe6e620a5ca20f89a8de91bef2
+          path: .gateway
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067
+        with:
+          toolchain: 1.95.0
+      - run: cargo build --locked --release --no-default-features --bin telecodex
+        working-directory: .gateway
+      - run: |
+          npm install --global @openai/codex@0.167.0
+          echo "CODEX_BINARY=$(command -v codex)" >> "$GITHUB_ENV"
       - run: node tests/web.mjs
         env:
           PROYECCION_CHECKOUT: .proyeccion
+          HOLODECK_CHECKOUT: .holodeck
+          GATEWAY_CHECKOUT: .gateway
+          GATEWAY_BINARY: .gateway/target/release/telecodex
           PYTHON: python

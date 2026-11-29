@@ -2,13 +2,13 @@
 import assert from 'node:assert/strict';
 import {createHash, randomBytes} from 'node:crypto';
 import {once} from 'node:events';
-import {mkdtemp, rm, writeFile} from 'node:fs/promises';
+import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {spawn} from 'node:child_process';
 import {createRequire} from 'node:module';
 import {pathToFileURL} from 'node:url';
-import {openHouse} from './house.mjs';
+import {fixtureBeing, openHouse} from './house.mjs';
 
 const checkout = resolve(process.env.PROYECCION_CHECKOUT || '../proyeccion');
 const require = createRequire(join(checkout, 'package.json'));
@@ -19,7 +19,7 @@ const tokens = Object.fromEntries(['human', 'daimon', 'reader', 'other'].map(rol
   [role, randomBytes(32).toString('base64url')]));
 const authorization = who => ({Authorization: 'Bearer ' + tokens[who]});
 const config = {home: 'pair-home', actors: Object.fromEntries(Object.entries(tokens).map(([name, token]) =>
-  [name, {role: name === 'other' ? 'reader' : name,
+  [name === 'daimon' ? fixtureBeing : name, {role: name === 'other' ? 'reader' : name,
     sha256: createHash('sha256').update(token).digest('hex')}]))};
 let home, web, browser, house;
 
@@ -136,8 +136,25 @@ try {
     assert.equal(sent.status, 200);
     return sent.json();
   }
-  const receipt = await action('home.publish', 'from-daimon', {title: 'Synthetic publication',
-    kind: 'note', content: 'The same publication', readers: ['reader']});
+  async function publishFromGateway() {
+    const config = join(scratch, 'daimon-gateway-binding.json');
+    const receipt = join(scratch, 'daimon-gateway-receipt.json');
+    const dependencies = ['GATEWAY_CHECKOUT', 'GATEWAY_BINARY', 'CODEX_BINARY'];
+    assert(dependencies.every(key => process.env[key]), 'Gateway fixture requires a checkout and both binaries');
+    await writeFile(config, JSON.stringify({base: dac, token: tokens.daimon, receipt}), {mode: 0o600});
+    const fixture = spawn(process.env.PYTHON || 'python3', ['-B', 'tests/gateway_publish.py',
+      ...dependencies.map(key => resolve(process.env[key])), config],
+    {stdio: ['ignore', 'inherit', 'inherit'], signal: AbortSignal.timeout(60_000)});
+    assert.deepEqual(await once(fixture, 'exit'), [0, null]);
+    return JSON.parse(await readFile(receipt, 'utf8'));
+  }
+  const receipt = process.env.GATEWAY_CHECKOUT
+    ? await publishFromGateway()
+    : await action('home.publish', 'from-daimon', {title: 'Synthetic publication',
+      kind: 'note', content: 'The same publication', readers: ['reader']});
+  const exactPublication = await getDac('human', 'resources/' + encodeURIComponent(receipt.result.ref));
+  assert.equal(exactPublication.status, 200);
+  assert.equal((await exactPublication.json()).data.author, fixtureBeing);
   for (const page of [reader, writer, houseReader].filter(Boolean)) {
     try {
       await page.getByText('Synthetic publication', {exact: true}).waitFor({timeout: 8000});
