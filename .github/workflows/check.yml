@@ -48,7 +48,9 @@ jobs:
         working-directory: .gateway
       - run: |
           npm install --global @openai/codex@0.167.0
-          echo "CODEX_BINARY=$(command -v codex)" >> "$GITHUB_ENV"
+          codex_binary="$(find "$(npm root -g)" -path '*/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex' -type f -print -quit)"
+          "$codex_binary" --version
+          echo "CODEX_BINARY=$codex_binary" >> "$GITHUB_ENV"
       - run: node tests/web.mjs
         env:
           PROYECCION_CHECKOUT: .proyeccion
