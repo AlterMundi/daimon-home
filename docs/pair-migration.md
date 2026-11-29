@@ -37,12 +37,18 @@ has separate identity bindings, grants, storage, and writer credentials.
 
 ## Cutover and recovery
 
-The proposed Cluster update has a per-pair plan keyed to the old source
-revision, new verified import and exact prior route. Stage without writing
+Use the proposed Cluster update's prepare, verify and activate stages.
+Prepare stages the isolated candidate and issues the per-pair plan.
+Verify retains the edition, grant and access receipts. Activate requires
+that pair's confirmation bound to the exact plan, prior route, source
+revision and verified import. Stage without writing
 to the old Home. At the agreed cutover, fence the old writer for that pair,
 reconcile its last accepted revision, then conditionally select the new
-web and house bindings. Check both paths and exactly one active writer.
-Use the existing operation receipt to resolve an uncertain switch.
+web and house bindings. Give the new writer an exclusive write epoch.
+Check both paths and exactly one active writer. Use the existing operation
+receipt to resolve an uncertain switch. Cluster has operation receipts and
+fences. A Home write must still prove that it rejects every stale epoch and
+that the last confirmed write can be recovered before any live activation.
 
 Keep the exact old binding and compatible state. Before new writes, recovery
 can restore the prior routes and writer. After any new writes, fence the

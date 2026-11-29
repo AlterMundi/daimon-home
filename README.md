@@ -54,8 +54,12 @@ their visible projection, so a pair-only publication does not change them.
 The Basic Catalog surface displays the publications allowed by Home and offers
 a pair-only note action. The DAC action also supports HTTPS links and explicit
 reader sharing. The first web fixture uses Proyección's real browser renderer.
-The separate Gateway transport and generic Holodeck house mount must be
-qualified before claiming the full journey.
+With `HOLODECK_CHECKOUT` set to a checkout containing the H1 house mount,
+the same test also uses the real Holodeck route and browser panel. It asserts
+snapshot parity, visitor filtering, and removal when a grant is revoked.
+This optional run still uses direct HTTP for the synthetic daimon. The
+separate Gateway transport must be qualified before claiming the full journey.
+See the [pair migration design](docs/pair-migration.md) for staged adoption.
 
 ## Verification
 

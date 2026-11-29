@@ -8,6 +8,7 @@ import {join, resolve} from 'node:path';
 import {spawn} from 'node:child_process';
 import {createRequire} from 'node:module';
 import {pathToFileURL} from 'node:url';
+import {openHouse} from './house.mjs';
 
 const checkout = resolve(process.env.PROYECCION_CHECKOUT || '../proyeccion');
 const require = createRequire(join(checkout, 'package.json'));
@@ -20,7 +21,7 @@ const authorization = who => ({Authorization: 'Bearer ' + tokens[who]});
 const config = {home: 'pair-home', actors: Object.fromEntries(Object.entries(tokens).map(([name, token]) =>
   [name, {role: name === 'other' ? 'reader' : name,
     sha256: createHash('sha256').update(token).digest('hex')}]))};
-let home, web, browser;
+let home, web, browser, house;
 
 try {
   const identity = join(scratch, 'identity.json');
@@ -44,13 +45,38 @@ try {
   });
   assert(port > 0);
   const dac = 'http://127.0.0.1:' + port;
+  function getDac(who, path, {signal} = {}) {
+    return fetch(dac + '/' + path, {headers: authorization(who), signal: signal || AbortSignal.timeout(5000)});
+  }
+  if (process.env.HOLODECK_CHECKOUT) {
+    house = await openHouse(process.env.HOLODECK_CHECKOUT, join(scratch, 'world'), getDac);
+  }
+  async function compareHouse(who) {
+    if (!house) return;
+    const mounted = await house.surface(who);
+    const query = new URLSearchParams({ref: 'pair-home',
+      catalog: 'https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json'});
+    const direct = await (await getDac(who, 'surfaces/publications?' + query)).json();
+    const {mount, ...surface} = mounted;
+    assert(mount);
+    assert.deepEqual(surface, direct);
+    return surface;
+  }
+  const aliases = {'proyeccion/dac-web': join(checkout, 'src/dac-web.js')};
+  const roots = [checkout, resolve('tests/browser')];
+  const proxy = {'/dac': {target: dac, rewrite: path => path.slice('/dac'.length)}};
+  if (house) {
+    const source = resolve(process.env.HOLODECK_CHECKOUT);
+    roots.push(source);
+    aliases['holodeck-house-dac'] = join(source, 'src/house-dac-client.mjs');
+    proxy['/holodeck'] = {target: new URL(house.base).origin};
+  }
   web = await createVite({
     configFile: false,
     root: resolve('tests/browser'),
     cacheDir: join(scratch, 'vite'),
-    resolve: {alias: {'proyeccion/dac-web': join(checkout, 'src/dac-web.js')}},
-    server: {host: '127.0.0.1', port: 0, strictPort: true, fs: {allow: [checkout, resolve('tests/browser')]},
-      proxy: {'/dac': {target: dac, rewrite: path => path.slice('/dac'.length)}}},
+    resolve: {alias: aliases},
+    server: {host: '127.0.0.1', port: 0, strictPort: true, fs: {allow: roots}, proxy},
   });
   await web.listen();
   const origin = 'http://127.0.0.1:' + web.httpServer.address().port;
@@ -76,6 +102,31 @@ try {
   const reader = await open('reader');
   const writer = await open('human');
   const other = await open('other');
+  async function openHousePanel(who) {
+    const page = await browser.newPage();
+    const fixtureHeaders = house.headers[who];
+    await page.context().addCookies(fixtureHeaders.Cookie.split('; ').map(cookie => {
+      const at = cookie.indexOf('=');
+      return {name: cookie.slice(0, at), value: cookie.slice(at + 1), url: origin};
+    }));
+    await page.route(origin + '/holodeck/**', route =>
+      route.continue({headers: {...route.request().headers(), origin: fixtureHeaders.Origin}}));
+    if (process.env.HOME_TEST_VERBOSE) {
+      page.on('pageerror', e => console.error('house', who, String(e)));
+      page.on('response', r => {
+        if(r.status()>=400 || r.url().includes('/holodeck/api/')) console.error('house', who, new URL(r.url()).pathname, r.status());
+      });
+    }
+    await page.goto(origin + '/house.html', {waitUntil: 'domcontentloaded'});
+    try {
+      await page.getByText('Home', {exact: true}).waitFor({timeout: 12000});
+    } catch (error) {
+      throw new Error('Opening house failed: ' + (await page.getByRole('status').textContent() || error.message));
+    }
+    return page;
+  }
+  const houseReader = house && await openHousePanel('reader');
+  const houseOther = house && await openHousePanel('other');
   async function action(name, key, args) {
     const base = await fetch(dac + '/resources/pair-home', {headers: authorization('daimon')});
     const {revision} = await base.json();
@@ -87,7 +138,7 @@ try {
   }
   const receipt = await action('home.publish', 'from-daimon', {title: 'Synthetic publication',
     kind: 'note', content: 'The same publication', readers: ['reader']});
-  for (const page of [reader, writer]) {
+  for (const page of [reader, writer, houseReader].filter(Boolean)) {
     try {
       await page.getByText('Synthetic publication', {exact: true}).waitFor({timeout: 8000});
     } catch (error) {
@@ -96,6 +147,11 @@ try {
     }
   }
   assert.equal(await other.getByText('Synthetic publication', {exact: true}).count(), 0);
+  if (house) {
+    assert.equal(await houseOther.getByText('Synthetic publication', {exact: true}).count(), 0);
+    assert.match(JSON.stringify(await compareHouse('reader')), /Synthetic publication/);
+    assert.doesNotMatch(JSON.stringify(await compareHouse('other')), /Synthetic publication/);
+  }
   await writer.getByRole('textbox', {name: 'Title'}).fill('From the web');
   await writer.getByRole('textbox', {name: 'Note'}).fill('Written by the human');
   await writer.getByRole('button', {name: 'Publish to the pair'}).click();
@@ -104,10 +160,16 @@ try {
   await action('home.set-readers', 'remove-reader', {publication: receipt.result.ref, readers: []});
   await reader.getByText('Synthetic publication', {exact: true}).waitFor({state: 'hidden', timeout: 8000});
   assert.equal(await writer.getByText('Synthetic publication', {exact: true}).count(), 1);
+  if (house) {
+    await houseReader.getByText('Synthetic publication', {exact: true}).waitFor({state: 'hidden', timeout: 8000});
+    assert.doesNotMatch(JSON.stringify(await compareHouse('reader')), /Synthetic publication/);
+  }
   assert.equal(await writer.locator('body').getAttribute('data-error'), null);
   console.log('Real Proyección browser: own DAC write, reader visibility, and revocation passed.');
+  if (house) console.log('Holodeck house mount and web use the same authorized A2UI snapshot.');
 } finally {
   await browser?.close();
+  await house?.close();
   await web?.close();
   if (home && home.exitCode === null && !home.signalCode) {
     const exited = once(home, 'exit');
