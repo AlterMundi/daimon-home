@@ -1,0 +1,56 @@
+# Bringing existing pairs onto Home
+
+## Order and ownership
+
+Qualify the synthetic Gateway → Home → web and Holodeck journey first.
+Provision Emma's new Home as the empty-store case, subject to the decision
+with her pair. For each remaining pair, agree on the switch with that pair
+after it sees the verified preview. Cluster performs the hosting and routing
+change. The pair remains the publication authority on the old and new
+installations. A shared Cluster may host multiple tribes and pairs. Each Home
+has separate identity bindings, grants, storage, and writer credentials.
+
+## Carry forward and verify
+
+1. Inventory the pair's actual resources, published selections, immutable
+   editions, durable addresses, audience decisions, readers and owner binding.
+   Include referenced bytes and the hashes needed to verify them. Carry forward
+   pending operation references as evidence. Resolve uncertainty in the
+   original writer before replaying anything. Obtain the export through the
+   existing pair-authorized route.
+2. Import into a private staging Home with a fixed source revision and import
+   receipt. Reuse resource and edition identities or retain a verified alias
+   map where the import format requires a translation. Keep current and
+   historical grants independent. Provision fresh destination credentials
+   tied to the same actors. Keep credentials, existing browser sessions and
+   private unrelated state outside the export.
+3. Compare exact counts, content hashes, selected editions and grants. Check
+   web and Holodeck as the pair, an invited reader, a denied reader and a
+   reader whose access was revoked. Compare a stable link and a pinned older
+   edition. Use another pair's legitimate actor to prove isolation on a
+   shared host.
+4. Only switch when the destination supports every needed resource and
+   permission. The note/link MVP cannot yet carry static artifact bytes,
+   all existing audience types or backend service deployments. Keep those
+   Homes on their existing service until the required import capabilities
+   are implemented and qualified.
+
+## Cutover and recovery
+
+The proposed Cluster update has a per-pair plan keyed to the old source
+revision, new verified import and exact prior route. Stage without writing
+to the old Home. At the agreed cutover, fence the old writer for that pair,
+reconcile its last accepted revision, then conditionally select the new
+web and house bindings. Check both paths and exactly one active writer.
+Use the existing operation receipt to resolve an uncertain switch.
+
+Keep the exact old binding and compatible state. Before new writes, recovery
+can restore the prior routes and writer. After any new writes, fence the
+destination first and reconcile its confirmed editions and grants through a
+qualified return path before restoring the old writer. An export captured
+before those writes is insufficient. If a return path cannot preserve the
+effects, keep the destination as authority and recover forward. Limit
+staging to one candidate and one recoverable predecessor per pair.
+
+This is a migration plan, not a deployed operation. It makes no changes to
+the existing tool launchers, Emma's legacy service or any pair's Home.
