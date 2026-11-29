@@ -1,0 +1,72 @@
+# Home
+
+A pair's publications share one registry and one resource policy. The web
+entrance and a house mount consume the same DAC v0 app. The human and the
+daimon act under independent identities. This package is a clean implementation
+for one pair, separate from the existing Home fleet and Homemaker.
+
+## Disposable installation
+
+Requires Python 3.11+. Install with `python -m pip install .` or use
+`python -m daimon_home.server` from this checkout. The runtime has no
+third-party dependencies. The HTTP listener is loopback-only. An installation
+that exposes it needs its own authenticated HTTPS host/proxy. The synthetic
+browser test supplies test identities at the loopback transport. This package
+does not supply a production identity provider.
+
+```sh
+daimon-home-dac --identity /path/to/pair.json --state /path/to/home.sqlite3 --port 8789
+```
+
+The private configuration contains `home` (the opaque resource reference) and
+`actors` (a map from actor references to `{role, sha256}`). Select exactly one
+`human` and one `daimon`; separately enroll any known `reader` identities.
+Use different random tokens of at least 32 bytes and put only their SHA-256
+digests in the configuration. The actor sends its own token as a bearer token
+over the trusted transport. Each installation uses its own database and keys.
+Keep pair configuration and state in pair custody. A shared reverse proxy
+routes requests and receives no publication grant.
+
+## DAC
+
+The application serves `daimon-app.json`, resource schemas, `resources`,
+`actions`, revision notifications at `events`, and the A2UI Basic Catalog
+`publications` surface. Hosts mount the same Home reference and use their
+current actor on each call. The app checks that actor for catalog visibility,
+actions and both stable and exact-edition reads. Reader revisions represent
+their visible projection, so a pair-only publication does not change them.
+
+- `home.publish` targets the Home. For a new publication, pass a title,
+  `kind` (`note` or `link`), content and explicit `readers` array. Use
+  `[]` for the pair. For the next edition, pass the existing
+  `publication` instead of `readers`. The result identifies the stable
+  publication and exact edition references.
+- `home.set-readers` sets current readers of a publication. Historical reads
+  also require the grant recorded at the edition. To share with a newly
+  invited reader, set the current grant and publish the next edition.
+- The write, opaque revision and retained retry receipt commit together.
+  Keep the exact original key and request on retry. The MVP refuses before
+  exceeding 32 publications or 1024 successful write receipts in a store.
+  The fixture retires its own database when the test ends. Edition URLs,
+  asset uploads, arbitrary deployments and public authorship are outside this
+  slice.
+
+The Basic Catalog surface displays the publications allowed by Home and offers
+a pair-only note action. The DAC action also supports HTTPS links and explicit
+reader sharing. The first web fixture uses Proyección's real browser renderer.
+The separate Gateway transport and generic Holodeck house mount must be
+qualified before claiming the full journey.
+
+## Verification
+
+```sh
+python3 -m unittest discover -s tests -v
+PROYECCION_CHECKOUT=../proyeccion CHROMIUM=/usr/bin/chromium node tests/web.mjs
+```
+
+The HTTP suite uses two independent publishers and two reader identities,
+a temporary store, exact version reads, revisions and revocation. The browser
+suite runs the Home and Proyección servers on disposable loopback ports with
+synthetic credentials. It checks a daimon's typed HTTP write, a human's actual
+surface action and live removal of a revoked publication. The direct test
+publisher here does not exercise Gateway.

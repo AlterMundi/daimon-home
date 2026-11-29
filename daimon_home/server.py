@@ -1,0 +1,157 @@
+"""Serve Home's DAC v0 boundary from a single configured installation."""
+import argparse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+from threading import BoundedSemaphore
+from time import monotonic, sleep
+from urllib.parse import parse_qs, unquote, urlsplit
+
+from .registry import Failure, Registry, require
+from .surface import CATALOG, SURFACE, project
+
+SCHEMA = "https://json-schema.org/draft/2020-12/schema"
+TEXT = {"type": "string"}
+READERS = {"type": "array", "items": TEXT, "maxItems": 32, "uniqueItems": True}
+NOTE = {
+    "title": {"type": "string", "minLength": 1, "maxLength": 120, "pattern": r"\S"},
+    "kind": {"enum": ["note", "link"]},
+    "content": {"type": "string", "minLength": 1, "maxLength": 4096, "pattern": r"\S"},
+}
+
+
+def object_schema(properties, required):
+    return {"$schema": SCHEMA, "type": "object", "properties": properties,
+            "required": list(required), "additionalProperties": False}
+
+
+PUBLISH = object_schema({**NOTE, "publication": TEXT, "readers": READERS}, NOTE)
+PUBLISH["oneOf"] = [{"required": ["publication"]}, {"required": ["readers"]}]
+PUBLISH["if"] = {"properties": {"kind": {"const": "link"}}}
+PUBLISH["then"] = {"properties": {"content": {"pattern": "^https://"}}}
+EDITION = object_schema({**NOTE, "ref": TEXT, "edition": TEXT, "author": TEXT},
+                        (*NOTE, "ref", "edition", "author"))
+SCHEMAS = {
+    "/schemas/home": object_schema({"publications": {"type": "array", "items": EDITION}}, ("publications",)),
+    "/schemas/publication": object_schema({**NOTE, "author": TEXT}, (*NOTE, "author")),
+    "/schemas/publish": PUBLISH,
+    "/schemas/readers": object_schema({"publication": TEXT, "readers": READERS}, ("publication", "readers")),
+}
+ACTIONS = {"home.publish": "publish", "home.set-readers": "readers"}
+MANIFEST = {
+    "dac": "0", "id": "home", "version": "0.1.0",
+    "resources": [{"type": ref, "schema": "schemas/" + ref} for ref in ("home", "publication")],
+    "actions": [{"name": name, "input": "schemas/" + schema, "requires": "write"}
+                for name, schema in ACTIONS.items()],
+    "projections": {"surface": [{"id": SURFACE, "catalogs": [CATALOG]}], "place": [], "text": True},
+}
+
+
+def serve(registry, address=("127.0.0.1", 0)):
+    streams = BoundedSemaphore(12)
+
+    class HomeHandler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def setup(self):
+            super().setup()
+            self.connection.settimeout(8)
+
+        def send(self, code, value):
+            data = json.dumps(value).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "private, no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def events(self, actor, ref):
+            since = registry.read(actor, ref)["revision"]
+            if not streams.acquire(blocking=False):
+                raise Failure(503, "capacity")
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "private, no-store")
+                self.end_headers()
+                self.wfile.write(b": connected\n\n")
+                deadline = monotonic() + 30
+                while monotonic() < deadline:
+                    sleep(.25)
+                    try:
+                        revision = registry.read(actor, ref)["revision"]
+                    except Failure:
+                        return
+                    if revision != since:
+                        data = json.dumps({"ref": ref, "revision": revision}).encode()
+                        self.wfile.write(b"event: revision\ndata: " + data + b"\n\n")
+                        since = revision
+            finally:
+                streams.release()
+
+        def dispatch(self):
+            try:
+                try:
+                    target = urlsplit(self.path)
+                except ValueError as error:
+                    raise Failure(400, "invalid") from error
+                path = target.path
+                query = parse_qs(target.query, keep_blank_values=True, max_num_fields=6)
+                if self.command == "GET" and path in ("/daimon-app.json", *SCHEMAS):
+                    return self.send(200, MANIFEST if path == "/daimon-app.json" else SCHEMAS[path])
+                actor = registry.actor(self.headers.get("Authorization"))
+                if self.command == "GET":
+                    if path.startswith("/resources/"):
+                        return self.send(200, registry.read(actor, unquote(path[len("/resources/"):])))
+                    ref = query.get("ref", [""])[0]
+                    if path == "/events":
+                        return self.events(actor, ref)
+                    if path == "/surfaces/" + SURFACE:
+                        snapshot = registry.read(actor, ref)
+                        if snapshot["type"] != "home":
+                            raise Failure(404, "invalid")
+                        if query.get("catalog") != [CATALOG]:
+                            raise Failure(406, "invalid")
+                        return self.send(200, {"ref": ref, "revision": snapshot["revision"],
+                                               "messages": project(snapshot, actor[1] != "reader")})
+                if self.command == "POST" and path.startswith("/actions/"):
+                    name = unquote(path[len("/actions/"):])
+                    if name not in ACTIONS:
+                        raise Failure(404, "invalid")
+                    registry.allowed(actor, write=True)
+                    require(self.headers.get_content_type() == "application/json")
+                    size = int(self.headers.get("Content-Length", "0"))
+                    require(0 < size <= 16384)
+                    value = json.loads(self.rfile.read(size), parse_constant=lambda _: None)
+                    return self.send(200, registry.apply(actor, name, value))
+                raise Failure(404, "invalid")
+            except Failure as error:
+                self.send(error.status, {"ok": False, "reason": error.reason})
+            except (ValueError, RecursionError):
+                self.send(400, {"ok": False, "reason": "invalid"})
+            except (BrokenPipeError, ConnectionResetError, TimeoutError):
+                return
+
+        do_GET = do_POST = dispatch
+
+    return ThreadingHTTPServer(address, HomeHandler)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--state", type=Path, required=True)
+    parser.add_argument("--identity", type=Path, required=True)
+    parser.add_argument("--port", type=int, required=True)
+    args = parser.parse_args()
+    os.umask(0o077)
+    registry = Registry(args.state, json.loads(args.identity.read_text()))
+    with serve(registry, ("127.0.0.1", args.port)) as http:
+        http.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
