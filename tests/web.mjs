@@ -141,9 +141,10 @@ try {
     const receipt = join(scratch, 'daimon-gateway-receipt.json');
     const dependencies = ['GATEWAY_CHECKOUT', 'GATEWAY_BINARY', 'CODEX_BINARY'];
     assert(dependencies.every(key => process.env[key]), 'Gateway fixture requires a checkout and both binaries');
-    await writeFile(config, JSON.stringify({base: dac, token: tokens.daimon, receipt}), {mode: 0o600});
+    await writeFile(config, JSON.stringify({schema: 'dm.home-dac-publisher/v1', base: dac, home: 'pair-home',
+      actor: fixtureBeing, token: tokens.daimon}), {mode: 0o600});
     const fixture = spawn(process.env.PYTHON || 'python3', ['-B', 'tests/gateway_publish.py',
-      ...dependencies.map(key => resolve(process.env[key])), config],
+      ...dependencies.map(key => resolve(process.env[key])), config, receipt],
     {stdio: ['ignore', 'inherit', 'inherit'], signal: AbortSignal.timeout(60_000)});
     assert.deepEqual(await once(fixture, 'exit'), [0, null]);
     return JSON.parse(await readFile(receipt, 'utf8'));
