@@ -30,11 +30,13 @@ try {
   home = spawn(process.env.PYTHON || 'python3', ['-u', '-c', [
     'import json,sys',
     'from daimon_home.registry import Registry',
-    'from daimon_home.server import serve',
-    'with serve(Registry(sys.argv[1], json.load(open(sys.argv[2])))) as server:',
+    'from daimon_home.server import load_web, serve',
+    'from pathlib import Path',
+    'web = load_web(Path(sys.argv[3])) if len(sys.argv) > 3 else None',
+    'with serve(Registry(sys.argv[1], json.load(open(sys.argv[2]))), web=web) as server:',
     ' print(server.server_port)',
     ' server.serve_forever()',
-  ].join('\n'), join(scratch, 'state.sqlite3'), identity], {stdio: ['ignore', 'pipe', 'inherit']});
+  ].join('\n'), join(scratch, 'state.sqlite3'), identity, ...(process.env.HOME_WEB ? [resolve(process.env.HOME_WEB)] : [])], {stdio: ['ignore', 'pipe', 'inherit']});
   const port = await new Promise((accept, reject) => {
     const timer = setTimeout(() => reject(Error('Home did not start')), 5000);
     home.once('exit', code => {clearTimeout(timer); reject(Error('Home exited ' + code))});
@@ -90,7 +92,7 @@ try {
     }
     await page.route(origin + '/dac/**', route =>
       route.continue({headers: {...route.request().headers(), ...authorization(who)}}));
-    await page.goto(origin, {waitUntil: 'domcontentloaded'});
+    await page.goto(process.env.HOME_WEB ? origin + '/dac/' : origin, {waitUntil: 'domcontentloaded'});
     try {
       await page.getByText('Home', {exact: true}).waitFor({timeout: 12000});
     } catch (error) {

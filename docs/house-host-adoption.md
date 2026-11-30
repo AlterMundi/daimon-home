@@ -97,3 +97,10 @@ Configure one `houseHomeDac` installation in Holodeck, with `owner`,
 and Home references. Compare web and house from the same HTTPS session.
 The browser session must be valid on this origin. Cross-origin mounts and
 native visitors still need a separate receiver qualification.
+
+Build the web renderer from the selected Proyección source with
+`python web/build.py PROYECCION OUTPUT` after installing the pinned Node
+dependencies there. Pass `--web-dir OUTPUT` to the Home receiver. Publish
+the receiver through an existing same-origin route with a trailing slash
+and strip that prefix on the upstream HTTP request. The HTML and script
+use the same session, Home reference and DAC actions as the house.

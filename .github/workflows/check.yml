@@ -51,8 +51,10 @@ jobs:
           codex_binary="$(find "$(npm root -g)" -path '*/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex' -type f -print -quit)"
           "$codex_binary" --version
           echo "CODEX_BINARY=$codex_binary" >> "$GITHUB_ENV"
+      - run: python web/build.py .proyeccion .home-web
       - run: node tests/web.mjs
         env:
+          HOME_WEB: .home-web
           PROYECCION_CHECKOUT: .proyeccion
           HOLODECK_CHECKOUT: .holodeck
           GATEWAY_CHECKOUT: .gateway
