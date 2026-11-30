@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from .registry import Failure, Registry, require
 from .surface import CATALOG, SURFACE, project
+from .shared_session import SharedSession
 
 SCHEMA = "https://json-schema.org/draft/2020-12/schema"
 TEXT = {"type": "string"}
@@ -48,7 +49,7 @@ MANIFEST = {
 }
 
 
-def serve(registry, address=("127.0.0.1", 0)):
+def serve(registry, address=("127.0.0.1", 0), *, shared_session=None):
     streams = BoundedSemaphore(12)
 
     class HomeHandler(BaseHTTPRequestHandler):
@@ -69,6 +70,15 @@ def serve(registry, address=("127.0.0.1", 0)):
             self.end_headers()
             self.wfile.write(data)
 
+        def actor(self):
+            authorization = self.headers.get("Authorization")
+            if authorization is not None or shared_session is None:
+                return registry.actor(authorization)
+            if self.command == "POST" and self.headers.get("Origin") != shared_session.origin:
+                raise Failure(403, "forbidden")
+            ref = shared_session.actor(self.headers.get("Cookie"))
+            return registry.browser_actor(ref)
+
         def events(self, actor, ref):
             since = registry.read(actor, ref)["revision"]
             if not streams.acquire(blocking=False):
@@ -80,13 +90,25 @@ def serve(registry, address=("127.0.0.1", 0)):
                 self.end_headers()
                 self.wfile.write(b": connected\n\n")
                 deadline = monotonic() + 30
+                next_auth = monotonic() + 2
                 while monotonic() < deadline:
                     sleep(.25)
                     try:
+                        if shared_session and self.headers.get("Authorization") is None and monotonic() >= next_auth:
+                            if self.actor() != actor:
+                                return
+                            next_auth = monotonic() + 2
                         revision = registry.read(actor, ref)["revision"]
                     except Failure:
                         return
                     if revision != since:
+                        if shared_session and self.headers.get("Authorization") is None:
+                            try:
+                                if self.actor() != actor:
+                                    return
+                            except Failure:
+                                return
+                            next_auth = monotonic() + 2
                         data = json.dumps({"ref": ref, "revision": revision}).encode()
                         self.wfile.write(b"event: revision\ndata: " + data + b"\n\n")
                         since = revision
@@ -103,7 +125,7 @@ def serve(registry, address=("127.0.0.1", 0)):
                 query = parse_qs(target.query, keep_blank_values=True, max_num_fields=6)
                 if self.command == "GET" and path in ("/daimon-app.json", *SCHEMAS):
                     return self.send(200, MANIFEST if path == "/daimon-app.json" else SCHEMAS[path])
-                actor = registry.actor(self.headers.get("Authorization"))
+                actor = self.actor()
                 if self.command == "GET" and path == "/access/self":
                     return self.send(200, {"home": registry.home, "actor": actor[0], "role": actor[1]})
                 if self.command == "GET":
@@ -148,10 +170,15 @@ def main():
     parser.add_argument("--state", type=Path, required=True)
     parser.add_argument("--identity", type=Path, required=True)
     parser.add_argument("--port", type=int, required=True)
+    parser.add_argument("--shared-origin")
+    parser.add_argument("--shared-identity")
     args = parser.parse_args()
+    if bool(args.shared_origin) != bool(args.shared_identity):
+        parser.error("provide both shared session arguments")
+    shared_session = SharedSession(args.shared_origin, args.shared_identity) if args.shared_origin else None
     os.umask(0o077)
     registry = Registry(args.state, json.loads(args.identity.read_text()))
-    with serve(registry, ("127.0.0.1", args.port)) as http:
+    with serve(registry, ("127.0.0.1", args.port), shared_session=shared_session) as http:
         http.serve_forever()
 
 

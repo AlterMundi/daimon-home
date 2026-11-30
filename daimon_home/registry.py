@@ -72,6 +72,13 @@ class Registry:
             raise Failure(401, "forbidden")
         return actor
 
+    def browser_actor(self, ref):
+        actor = next((candidate for candidate in self.actors.values()
+                      if candidate[0] == ref and candidate[1] != "daimon"), None)
+        if not actor:
+            raise Failure(403, "forbidden")
+        return actor
+
     def allowed(self, actor, grants=None, write=False):
         name, role = actor
         if role != "reader":
