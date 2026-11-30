@@ -2,11 +2,12 @@
 
 ## Order and ownership
 
-Qualify the synthetic Gateway → Home → web and Holodeck journey first.
-Provision Emma's new Home as the empty-store case, subject to the decision
-with her pair. For each remaining pair, agree on the switch with that pair
-after it sees the verified preview. Cluster performs the hosting and routing
-change. The pair remains the publication authority on the old and new
+Qualify the synthetic Gateway → Home → web and Holodeck journey and
+then the [hosted visitor path](house-host-adoption.md) without cutover.
+Stage the operator's own established pair first. Check the source inventory
+before treating any subsequent installation as an empty-store case. Agree
+on each switch with that pair after it sees the verified preview. Cluster
+performs the hosting and routing change. The pair remains the publication authority on the old and new
 installations. A shared Cluster may host multiple tribes and pairs. Each Home
 has separate identity bindings, grants, storage, and writer credentials.
 
@@ -36,6 +37,14 @@ has separate identity bindings, grants, storage, and writer credentials.
    are implemented and qualified.
 
 ## Cutover and recovery
+
+Ask each pair to confirm the exact preview and plan ID, the selected web
+address and house, its eligible publications and audiences, any explicitly
+deferred content, and the recovery window. Both participants approve the plan
+under their own identities. An approval binds the source revision and prior
+route. If rehearsal changes what would be carried or cut over, prepare a
+new plan and ask the pair about that change. A successful preview is
+qualification evidence.
 
 Use the proposed Cluster update's prepare, verify and activate stages.
 Prepare stages the isolated candidate and issues the per-pair plan.

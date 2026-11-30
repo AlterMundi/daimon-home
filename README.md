@@ -65,7 +65,8 @@ and revocation on both mounts. Set `GATEWAY_CHECKOUT`, `GATEWAY_BINARY` and
 `CODEX_BINARY` to run this path locally. With those variables absent the
 browser test retains its direct HTTP baseline.
 For the Clúster worker see the [onboarding adapter](docs/cluster-onboarding.md).
-See the [pair migration design](docs/pair-migration.md) for staged adoption.
+See the [hosted Holodeck contract](docs/house-host-adoption.md) and
+[pair migration design](docs/pair-migration.md) for staged adoption.
 
 ## Verification
 
