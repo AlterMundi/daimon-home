@@ -80,3 +80,27 @@ record selects pair names, real service inventories and the actual order.
 New companions use the separate combined admission qualification before
 being included here. See [pair migration](pair-migration.md) for the
 inventory, confirmation and rollback associated with each change.
+
+## Same-origin receiver for the first pair
+
+The private DAC listener can reuse the existing paired Home browser session
+when both entrances share their HTTPS origin. Start it with
+`--shared-origin HTTPS_ORIGIN --shared-identity http://127.0.0.1:PORT/access/identity`.
+The authority is selected at startup. Each browser request is revalidated by
+that authority. The receiver derives the role from the pair's registry,
+never from HTTP actor headers. POST requires the selected browser Origin.
+Native callers keep their own bearer credentials.
+
+Configure one `houseHomeDac` installation in Holodeck, with `owner`,
+`homeRef`, `resource`, `surface: "publications"` and `base` (a private
+`http://127.0.0.1:PORT/` listener). Use the existing registered owner
+and Home references. Compare web and house from the same HTTPS session.
+The browser session must be valid on this origin. Cross-origin mounts and
+native visitors still need a separate receiver qualification.
+
+Build the web renderer from the selected Proyección source with
+`python web/build.py PROYECCION OUTPUT` after installing the pinned Node
+dependencies there. Pass `--web-dir OUTPUT` to the Home receiver. Publish
+the receiver through an existing same-origin route with a trailing slash
+and strip that prefix on the upstream HTTP request. The HTML and script
+use the same session, Home reference and DAC actions as the house.
