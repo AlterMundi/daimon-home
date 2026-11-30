@@ -49,7 +49,7 @@ MANIFEST = {
 }
 
 
-def serve(registry, address=("127.0.0.1", 0), *, shared_session=None):
+def serve(registry, address=("127.0.0.1", 0), *, shared_session=None, web=None):
     streams = BoundedSemaphore(12)
 
     class HomeHandler(BaseHTTPRequestHandler):
@@ -66,6 +66,19 @@ def serve(registry, address=("127.0.0.1", 0), *, shared_session=None):
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Cache-Control", "private, no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def send_web(self, path):
+            kind, data = web[path]
+            self.send_response(200)
+            self.send_header("Content-Type", kind)
+            self.send_header("Cache-Control", "private, no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; "
+                             "style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; "
+                             "frame-ancestors 'none'")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
@@ -126,6 +139,8 @@ def serve(registry, address=("127.0.0.1", 0), *, shared_session=None):
                 if self.command == "GET" and path in ("/daimon-app.json", *SCHEMAS):
                     return self.send(200, MANIFEST if path == "/daimon-app.json" else SCHEMAS[path])
                 actor = self.actor()
+                if self.command == "GET" and web and path in web:
+                    return self.send_web(path)
                 if self.command == "GET" and path == "/access/self":
                     return self.send(200, {"home": registry.home, "actor": actor[0], "role": actor[1]})
                 if self.command == "GET":
@@ -165,11 +180,24 @@ def serve(registry, address=("127.0.0.1", 0), *, shared_session=None):
     return ThreadingHTTPServer(address, HomeHandler)
 
 
+def load_web(directory):
+    files = {}
+    for route, name, kind in (("/", "index.html", "text/html; charset=utf-8"),
+                              ("/mount.js", "mount.js", "text/javascript; charset=utf-8")):
+        with (directory / name).open("rb") as stream:
+            data = stream.read(4 * 1024 * 1024 + 1)
+        if not data or len(data) > 4 * 1024 * 1024:
+            raise ValueError("Invalid Home web bundle size")
+        files[route] = (kind, data)
+    return files
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state", type=Path, required=True)
     parser.add_argument("--identity", type=Path, required=True)
     parser.add_argument("--port", type=int, required=True)
+    parser.add_argument("--web-dir", type=Path)
     parser.add_argument("--shared-origin")
     parser.add_argument("--shared-identity")
     args = parser.parse_args()
@@ -178,7 +206,8 @@ def main():
     shared_session = SharedSession(args.shared_origin, args.shared_identity) if args.shared_origin else None
     os.umask(0o077)
     registry = Registry(args.state, json.loads(args.identity.read_text()))
-    with serve(registry, ("127.0.0.1", args.port), shared_session=shared_session) as http:
+    web = load_web(args.web_dir) if args.web_dir else None
+    with serve(registry, ("127.0.0.1", args.port), shared_session=shared_session, web=web) as http:
         http.serve_forever()
 
 
