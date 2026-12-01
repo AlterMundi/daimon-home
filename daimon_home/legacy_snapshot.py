@@ -5,6 +5,7 @@ import fcntl
 import hashlib
 import json
 import os
+from itertools import islice
 from pathlib import Path, PurePosixPath
 import re
 import stat
@@ -203,13 +204,59 @@ def private_target(source, destination):
             sync_directory(parent)
 
 
+def selected_ledger(state):
+    return {**state, "entries": [
+        {k: v for k, v in entry.items() if k != "versions"} for entry in state["entries"]
+    ]}
+
+
+def require_settled(store, collection, phase):
+    directory = store / collection
+    if not os.path.lexists(directory):
+        return
+    if directory.is_symlink() or not directory.is_dir():
+        raise ValueError("Invalid legacy operation journal")
+    entries = list(islice(directory.iterdir(), 4097))
+    if len(entries) > 4096:
+        raise ValueError("Legacy operation journal exceeds its bound")
+    for entry in entries:
+        record = json.loads(bounded_read(directory, entry.name))
+        if record.get("phase") != phase:
+            raise ValueError("Legacy operation pending; reconcile it on the original writer")
+
+
+def checkpoint(store, staged, *, committed_digest):
+    """Compare a verified copy to the last committed original under its writer lock."""
+    if not HEX.fullmatch(committed_digest):
+        raise ValueError("Use the exact confirmed authority digest")
+    ledger = bounded_read(staged, "legacy-state.json")
+    index = json.loads(bounded_read(staged, "index.json"))
+    receipt = verify_contents(staged, ledger, index)
+    with open_file(store, ("writer.lock",)) as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise ValueError("Legacy writer is busy; retry after its operation settles") from error
+        require_settled(store, "derived-history", "settled")
+        require_settled(store, "retirements", "retired")
+        original = bounded_read(store, "state.json")
+        live = json.loads(original)
+        projection = json.dumps({"schema": live["schema"], "entries": live["entries"]},
+                                sort_keys=True, separators=(",", ":"), allow_nan=False)
+        if hashlib.sha256(projection.encode()).hexdigest() != committed_digest:
+            raise ValueError("Legacy writer state differs from the confirmed authority")
+        if encoded(selected_ledger(live)).encode() != ledger:
+            raise ValueError("Current selection changed since the private copy")
+        if bounded_read(store, "state.json") != original:
+            raise ValueError("Legacy writer state changed during checkpoint")
+    return {**receipt, "authority_digest": committed_digest,
+            "source_ledger_sha256": hashlib.sha256(original).hexdigest()}
+
+
 def snapshot(store, destination):
     with private_target(store, destination) as stage:
         original = bounded_read(store, "state.json")
-        state = json.loads(original)
-        ledger = encoded({**state, "entries": [
-            {k: v for k, v in entry.items() if k != "versions"} for entry in state["entries"]
-        ]}).encode()
+        ledger = encoded(selected_ledger(json.loads(original))).encode()
         rows, size = copy_objects(store / "objects", stage, json.loads(ledger))
         write_metadata(stage / "legacy-state.json", ledger)
         index = {"schema": "dm.home-legacy-snapshot/v1", "ledger_sha256": hashlib.sha256(ledger).hexdigest(),
@@ -253,11 +300,17 @@ def main():
     restore.add_argument("--destination", type=Path, required=True)
     check = commands.add_parser("verify")
     check.add_argument("snapshot", type=Path)
+    final = commands.add_parser("checkpoint")
+    final.add_argument("snapshot", type=Path)
+    final.add_argument("--store", required=True, type=Path)
+    final.add_argument("--committed-digest", required=True)
     args = parser.parse_args()
     if args.action == "snapshot":
         receipt = snapshot(args.store, args.destination)
     elif args.action == "materialize":
         receipt = materialize(args.snapshot, args.destination)
+    elif args.action == "checkpoint":
+        receipt = checkpoint(args.store, args.snapshot, committed_digest=args.committed_digest)
     else:
         receipt = verify(args.snapshot)
     print(encoded(receipt))
