@@ -52,7 +52,7 @@ class SharedSession:
             if (session["contract"] != "dm.home-session/v1" or session["origin"] != self.origin
                     or not time() < session["expires"] < float("inf") or actor["kind"] != "human"
                     or not isinstance(actor["revision"], str) or not actor["revision"]
-                    or not isinstance(actor["ref"], str)):
+                    or not isinstance(actor["ref"], str) or not actor["ref"]):
                 raise Failure(401, "forbidden")
             return actor["ref"]
         except (KeyError, TypeError):

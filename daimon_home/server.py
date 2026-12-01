@@ -91,7 +91,9 @@ def serve(registry, address=("127.0.0.1", 0), *, shared_session=None, web=None, 
             if self.command == "POST" and self.headers.get("Origin") != shared_session.origin:
                 raise Failure(403, "forbidden")
             ref = shared_session.actor(self.headers.get("Cookie"))
-            return registry.browser_actor(ref)
+            return registry.browser_actor(
+                ref, verified_visitor=bool(legacy_catalog and legacy_catalog.follows_current)
+            )
 
         def legacy(self):
             if not legacy_catalog or self.headers.get("Authorization") is not None:

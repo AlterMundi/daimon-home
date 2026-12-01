@@ -15,7 +15,8 @@ class LegacyCatalog:
         self.authority = authority
         self.home = home.removeprefix("home:")
         self.records = None
-        if snapshot is None:
+        self.follows_current = snapshot is None
+        if self.follows_current:
             return
         ledger = bounded_read(snapshot, "legacy-state.json")
         index = json.loads(bounded_read(snapshot, "index.json"))
