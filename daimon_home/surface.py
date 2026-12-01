@@ -42,9 +42,18 @@ def project(snapshot, can_publish, *, legacy=()):
         children.append("legacy_heading")
     for entry in legacy:
         key = "legacy_" + entry["ref"]
-        text = " · ".join(literal(entry[field]) for field in ("title", "content") if entry[field])
-        components.append({"id": key, "component": "Text", "text": text})
+        label = key + "_label"
+        components.extend([
+            {"id": key, "component": "Button", "child": label, "action": {
+                "functionCall": {"@call": "openUrl", "args": {"url": entry["url"]}},
+            }},
+            {"id": label, "component": "Text", "text": literal(entry["title"])},
+        ])
         children.append(key)
+        if entry["content"]:
+            summary = key + "_summary"
+            components.append({"id": summary, "component": "Text", "text": literal(entry["content"])})
+            children.append(summary)
     return [{ "version": "1.0", "createSurface": {
         "surfaceId": SURFACE, "catalogId": CATALOG, "sendDataModel": True,
         "components": components, "dataModel": model,

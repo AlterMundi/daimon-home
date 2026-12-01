@@ -46,6 +46,11 @@ class LegacyCatalogTest(unittest.TestCase):
             self.assertEqual(allowed[0]["url"], "https://example.test/view/" + gateway.ref)
             self.assertEqual(catalog.visible("unrelated"), [])
             shown = project({"data": {"publications": []}}, False, legacy=allowed)
+            components = shown[0]["createSurface"]["components"]
+            button = next(item for item in components if item["id"] == "legacy_" + gateway.ref)
+            self.assertEqual(button["action"]["functionCall"], {
+                "@call": "openUrl", "args": {"url": "https://example.test/view/" + gateway.ref},
+            })
             self.assertIn("Selected title", json.dumps(shown))
             gateway.version = "d" * 64
             self.assertEqual(catalog.visible("invited"), [])

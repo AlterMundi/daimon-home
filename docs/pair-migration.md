@@ -103,8 +103,9 @@ web and the house. The existing gateway remains the publication and access
 authority. The snapshot is never used as proof of access. A newer upstream
 edition is excluded until the copy is verified again.
 
-The rehearsal also exposes the already-authorized stable viewer references at
-`/migration/catalog`. The gateway still opens those references and applies
-its normal audience checks. This does not promote the copied files to the
+An authorized publication opens its stable viewer through a user-activated
+Basic Catalog button. This navigation stays under the existing gateway, which
+applies its normal audience checks again. The rehearsal also exposes these
+already-authorized references at `/migration/catalog`. This does not promote the copied files to the
 active gateway backend. Keep the existing publisher and route active until
 authority, viewer navigation and byte serving are qualified together.
