@@ -109,3 +109,25 @@ applies its normal audience checks again. The rehearsal also exposes these
 already-authorized references at `/migration/catalog`. This does not promote the copied files to the
 active gateway backend. Keep the existing publisher and route active until
 authority, viewer navigation and byte serving are qualified together.
+
+## Fencing a DAC writer on the same store
+
+Home serves writes at epoch zero until the operator first advances the fence.
+Use `daimon-home-dac-writer --state STATE --identity IDENTITY status` to read
+the current epoch and last confirmed Home revision. Drain the admitted
+writer, then run the same command with `advance --expected-epoch EPOCH
+--expected-revision REVISION`. A write that committed after the observation
+makes the advance fail rather than discarding that write. A failed or uncertain
+request can be resolved with `status` before trying another advance.
+
+Point the successor at the same private database and launch it with
+`--writer-epoch` set to the new epoch. Old epochs can still read and cannot
+commit actions. The first advance also installs a database guard so binaries
+that predate this check cannot commit a new Home revision. Start a
+fence-compatible predecessor at a newly advanced epoch to recover without
+discarding committed editions, grants or idempotency receipts. The epoch
+changes independently of the public resource revision.
+
+This covers handing off a DAC store between compatible runtimes. Separate
+legacy storage and copied databases need an independently verified final
+import and effect recovery before a writer cutover.
