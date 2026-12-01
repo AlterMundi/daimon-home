@@ -22,21 +22,32 @@ class SharedSession:
         self.host = public.netloc
         self.port = local.port
 
-    def actor(self, cookie):
+    def _get(self, path, cookie, limit):
         if not cookie or len(cookie) > 8192:
             raise Failure(401, "forbidden")
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=2)
         try:
-            connection.request("GET", "/access/identity", headers={"Host": self.host, "Cookie": cookie})
+            connection.request("GET", path, headers={"Host": self.host, "Cookie": cookie})
             with connection.getresponse() as response:
                 if response.status in (401, 403, 404):
                     raise Failure(401, "forbidden")
                 if response.status != 200:
                     raise Failure(503, "unavailable")
-                raw = response.read(8193)
-            if len(raw) > 8192:
+                raw = response.read(limit + 1)
+            if len(raw) > limit:
                 raise Failure(503, "unavailable")
-            session = json.loads(raw)
+            return json.loads(raw)
+        except (OSError, ValueError, http.client.HTTPException):
+            raise Failure(503, "unavailable") from None
+        finally:
+            connection.close()
+
+    def catalog(self, cookie):
+        return self._get("/catalog.json", cookie, 1024 * 1024)
+
+    def actor(self, cookie):
+        try:
+            session = self._get("/access/identity", cookie, 8192)
             actor = session["actor"]
             if (session["contract"] != "dm.home-session/v1" or session["origin"] != self.origin
                     or not time() < session["expires"] < float("inf") or actor["kind"] != "human"
@@ -44,7 +55,5 @@ class SharedSession:
                     or not isinstance(actor["ref"], str)):
                 raise Failure(401, "forbidden")
             return actor["ref"]
-        except (OSError, ValueError, http.client.HTTPException, KeyError, TypeError):
+        except (KeyError, TypeError):
             raise Failure(503, "unavailable") from None
-        finally:
-            connection.close()
