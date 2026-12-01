@@ -125,6 +125,10 @@ def copy_objects(source, stage, ledger):
 def verify(snapshot):
     ledger = bounded_read(snapshot, "legacy-state.json")
     index = json.loads(bounded_read(snapshot, "index.json"))
+    return verify_contents(snapshot, ledger, index)
+
+
+def verify_contents(snapshot, ledger, index):
     if (index["schema"] != "dm.home-legacy-snapshot/v1"
             or index["ledger_sha256"] != hashlib.sha256(ledger).hexdigest()):
         raise ValueError("Legacy ledger identity differs")
@@ -178,38 +182,63 @@ def write_metadata(path, data):
         os.fsync(stream.fileno())
 
 
-def snapshot(store, destination):
+@contextmanager
+def private_target(source, destination):
     parent = destination.parent
     info = parent.stat()
     if parent.resolve() != parent or info.st_uid != os.geteuid() or info.st_mode & 0o077:
         raise ValueError("Use an absolute, private destination parent")
-    if destination.is_relative_to(store.resolve()):
-        raise ValueError("Use storage outside the live Home store")
+    if destination.is_relative_to(source.resolve()):
+        raise ValueError("Use a destination outside the source store")
     with (parent / ".legacy-snapshot.lock").open("ab") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if os.path.lexists(destination):
             raise ValueError("Snapshot destination already exists")
+        with TemporaryDirectory(dir=parent, prefix=".legacy-copy-") as temporary:
+            stage = Path(temporary) / "snapshot"
+            stage.mkdir(mode=0o700)
+            yield stage
+            sync_directory(stage)
+            stage.rename(destination)
+            sync_directory(parent)
+
+
+def snapshot(store, destination):
+    with private_target(store, destination) as stage:
         original = bounded_read(store, "state.json")
         state = json.loads(original)
         ledger = encoded({**state, "entries": [
             {k: v for k, v in entry.items() if k != "versions"} for entry in state["entries"]
         ]}).encode()
-        with TemporaryDirectory(dir=parent, prefix=".legacy-copy-") as temporary:
-            stage = Path(temporary) / "snapshot"
-            stage.mkdir()
-            rows, size = copy_objects(store / "objects", stage, json.loads(ledger))
-            write_metadata(stage / "legacy-state.json", ledger)
-            index = {"schema": "dm.home-legacy-snapshot/v1", "ledger_sha256": hashlib.sha256(ledger).hexdigest(),
-                     "objects": rows, "bytes": size}
-            write_metadata(stage / "index.json", encoded(index).encode())
-            receipt = verify(stage)
-            if bounded_read(store, "state.json") != original:
-                raise ValueError("Live legacy ledger changed during snapshot")
-            sync_directory(stage / "blobs")
-            sync_directory(stage)
-            stage.rename(destination)
-            sync_directory(parent)
-            return receipt
+        rows, size = copy_objects(store / "objects", stage, json.loads(ledger))
+        write_metadata(stage / "legacy-state.json", ledger)
+        index = {"schema": "dm.home-legacy-snapshot/v1", "ledger_sha256": hashlib.sha256(ledger).hexdigest(),
+                 "objects": rows, "bytes": size}
+        write_metadata(stage / "index.json", encoded(index).encode())
+        receipt = verify(stage)
+        if bounded_read(store, "state.json") != original:
+            raise ValueError("Live legacy ledger changed during snapshot")
+        sync_directory(stage / "blobs")
+    return receipt
+
+
+def materialize(source, destination):
+    """Restore the verified selection in the broker's original private layout."""
+    with private_target(source, destination) as stage:
+        index = json.loads(bounded_read(source, "index.json"))
+        ledger = bounded_read(source, "legacy-state.json")
+        receipt = verify_contents(source, ledger, index)
+        objects = stage / "objects"
+        objects.mkdir(mode=0o700)
+        for name, row in index["objects"].items():
+            target = objects.joinpath(*components(name))
+            source_file = source / "blobs" / row["sha256"]
+            target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            os.link(source_file, target, follow_symlinks=False)
+        for root, _, _ in os.walk(objects, topdown=False):
+            sync_directory(root)
+        write_metadata(stage / "state.json", ledger)
+    return receipt
 
 
 def main():
@@ -219,10 +248,18 @@ def main():
     copy = commands.add_parser("snapshot")
     copy.add_argument("--store", type=Path, required=True)
     copy.add_argument("--destination", type=Path, required=True)
+    restore = commands.add_parser("materialize")
+    restore.add_argument("snapshot", type=Path)
+    restore.add_argument("--destination", type=Path, required=True)
     check = commands.add_parser("verify")
     check.add_argument("snapshot", type=Path)
     args = parser.parse_args()
-    receipt = snapshot(args.store, args.destination) if args.action == "snapshot" else verify(args.snapshot)
+    if args.action == "snapshot":
+        receipt = snapshot(args.store, args.destination)
+    elif args.action == "materialize":
+        receipt = materialize(args.snapshot, args.destination)
+    else:
+        receipt = verify(args.snapshot)
     print(encoded(receipt))
 
 

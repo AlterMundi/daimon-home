@@ -84,3 +84,11 @@ Keep one accepted snapshot for the current migration attempt. The copy holds the
 edition IDs, and currently referenced file bytes. It does not import them into the DAC registry, restore
 credentials, activate routes or grant archive access. Keep the entire
 directory private and use the same verified operation for subsequent adoption.
+
+Use `daimon-home-legacy-snapshot materialize PRIVATE_STAGE/legacy --destination
+PRIVATE_STAGE/broker-preview` to reconstruct the selected ledger and its
+`objects` tree in the existing broker's layout. Both directories must reside
+on the same filesystem. Immutable bytes are hard-linked from the private copy,
+so the rehearsal does not store them twice. Treat the restored tree as read-only.
+This prepares a broker check without replacing either serving route. Keep real
+browser authorization at the original Home authority while qualifying the copy.

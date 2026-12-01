@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from daimon_home.legacy_snapshot import snapshot, verify
+from daimon_home.legacy_snapshot import materialize, snapshot, verify
 
 
 class LegacySnapshotTest(unittest.TestCase):
@@ -33,6 +33,11 @@ class LegacySnapshotTest(unittest.TestCase):
             imported = json.loads((destination / "legacy-state.json").read_bytes())
             self.assertNotIn("versions", imported["entries"][0])
             self.assertEqual(imported["entries"][0]["visibility"], "human")
+            restored = root / "restored"
+            self.assertEqual(materialize(destination, restored), actual)
+            self.assertEqual((restored / "objects/v1/note.txt").read_bytes(), payload)
+            self.assertEqual((restored / "state.json").read_bytes(),
+                             (destination / "legacy-state.json").read_bytes())
             with self.assertRaisesRegex(ValueError, "already exists"):
                 snapshot(legacy, destination)
             (destination / "blobs" / hashlib.sha256(payload).hexdigest()).write_bytes(b"wrong")
