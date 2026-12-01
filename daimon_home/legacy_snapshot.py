@@ -1,0 +1,226 @@
+"""Copy a legacy publication ledger and its exact bytes to private staging."""
+import argparse
+from contextlib import contextmanager
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import stat
+from tempfile import TemporaryDirectory
+
+from .registry import encoded
+
+CHUNK = 1024 * 1024
+MAX_LEDGER = 16 * CHUNK
+MAX_FILES = 20000
+MAX_BYTES = 5 * 1024 * CHUNK
+HEX = re.compile(r"[0-9a-f]{64}")
+
+
+def components(value):
+    if not isinstance(value, str) or any(x in value for x in ("\\", "\0")):
+        raise ValueError("Invalid legacy file path")
+    path = PurePosixPath(value)
+    if path.is_absolute() or not path.parts or ".." in path.parts or str(path) != value:
+        raise ValueError("Invalid legacy file path")
+    return path.parts
+
+
+@contextmanager
+def open_file(root, parts):
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for part in parts[:-1]:
+            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        leaf = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+        with os.fdopen(leaf, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise ValueError("Legacy input is not a regular file")
+            yield stream
+    finally:
+        os.close(fd)
+
+
+def bounded_read(root, name):
+    with open_file(root, (name,)) as stream:
+        data = stream.read(MAX_LEDGER + 1)
+    if len(data) > MAX_LEDGER:
+        raise ValueError("Legacy ledger exceeds its bound")
+    return data
+
+
+def file_identity(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def selections(ledger):
+    if ledger["schema"] != 1 or not isinstance(ledger["entries"], list):
+        raise ValueError("Unsupported legacy ledger")
+    for entry in ledger["entries"]:
+        for version in [entry, *entry.get("versions", [])]:
+            if version["kind"] == "link":
+                continue
+            if version["kind"] != "artifact":
+                raise ValueError("Unsupported legacy publication kind")
+            directory = components(version["object"])
+            if len(directory) != 1:
+                raise ValueError("Invalid legacy object ID")
+            yield version, directory
+
+
+def copy_objects(source, stage, ledger):
+    blobs = stage / "blobs"
+    blobs.mkdir()
+    rows = {}
+    fingerprints = {}
+    committed_bytes = 0
+    for version, directory in selections(ledger):
+        digests = []
+        for filename in version["files"]:
+            parts = (*directory, *components(filename))
+            key = "/".join(parts)
+            if key not in rows:
+                if len(rows) >= MAX_FILES:
+                    raise ValueError("Legacy file count exceeds its bound")
+                with open_file(source, parts) as stream:
+                    identity = file_identity(os.fstat(stream.fileno()))
+                    if identity not in fingerprints:
+                        size = identity[2]
+                        if committed_bytes + size > MAX_BYTES:
+                            raise ValueError("Legacy data exceeds its bound")
+                        digest = hashlib.sha256()
+                        temp = stage / "incoming"
+                        with temp.open("xb") as output:
+                            remaining = size
+                            while remaining:
+                                block = stream.read(min(remaining, CHUNK))
+                                if not block:
+                                    raise ValueError("Legacy object shrank during copy")
+                                remaining -= len(block)
+                                digest.update(block)
+                                output.write(block)
+                            if stream.read(1) or identity != file_identity(os.fstat(stream.fileno())):
+                                raise ValueError("Legacy object changed during copy")
+                            output.flush()
+                            os.fsync(output.fileno())
+                        value = digest.hexdigest()
+                        destination = blobs / value
+                        if destination.exists():
+                            temp.unlink()
+                        else:
+                            temp.rename(destination)
+                            committed_bytes += size
+                        fingerprints[identity] = {"sha256": value, "bytes": size}
+                    rows[key] = fingerprints[identity]
+            digests.append([filename, rows[key]["sha256"]])
+        revision = hashlib.sha256(json.dumps(digests, separators=(",", ":")).encode()).hexdigest()
+        if revision != version.get("revision"):
+            raise ValueError("A legacy edition does not match its recorded digest")
+    return rows, committed_bytes
+
+
+def verify(snapshot):
+    ledger = bounded_read(snapshot, "legacy-state.json")
+    index = json.loads(bounded_read(snapshot, "index.json"))
+    if (index["schema"] != "dm.home-legacy-snapshot/v1"
+            or index["ledger_sha256"] != hashlib.sha256(ledger).hexdigest()):
+        raise ValueError("Legacy ledger identity differs")
+    rows = index["objects"]
+    used = set()
+    for version, directory in selections(json.loads(ledger)):
+        digests = []
+        for filename in version["files"]:
+            path = "/".join((*directory, *components(filename)))
+            used.add(path)
+            digests.append([filename, rows[path]["sha256"]])
+        if hashlib.sha256(json.dumps(digests, separators=(",", ":")).encode()).hexdigest() != version["revision"]:
+            raise ValueError("Snapshot edition does not match its recorded digest")
+    if used != set(rows) or len(rows) > MAX_FILES:
+        raise ValueError("Snapshot objects differ from the legacy ledger")
+    sizes = {}
+    for row in rows.values():
+        digest, size = row["sha256"], row["bytes"]
+        if not HEX.fullmatch(digest) or not isinstance(size, int) or size < 0:
+            raise ValueError("Invalid snapshot blob record")
+        if digest in sizes and sizes[digest] != size:
+            raise ValueError("Inconsistent snapshot blob size")
+        sizes[digest] = size
+    if sum(sizes.values()) != index["bytes"] or index["bytes"] > MAX_BYTES:
+        raise ValueError("Snapshot byte count differs")
+    if {path.name for path in (snapshot / "blobs").iterdir()} != sizes.keys():
+        raise ValueError("Snapshot blob inventory differs")
+    for digest, size in sizes.items():
+        with open_file(snapshot, ("blobs", digest)) as stream:
+            if os.fstat(stream.fileno()).st_size != size or hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+                raise ValueError("Snapshot blob differs")
+    legacy = json.loads(ledger)
+    return {"ledger_sha256": index["ledger_sha256"], "legacy_entries": len(legacy["entries"]),
+            "historical_editions": sum(len(entry.get("versions", [])) for entry in legacy["entries"]),
+            "object_paths": len(rows), "blobs": len(sizes), "bytes": index["bytes"]}
+
+
+def sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def write_metadata(path, data):
+    with path.open("xb") as stream:
+        stream.write(data)
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def snapshot(store, destination):
+    parent = destination.parent
+    info = parent.stat()
+    if parent.resolve() != parent or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+        raise ValueError("Use an absolute, private destination parent")
+    if destination.is_relative_to(store.resolve()):
+        raise ValueError("Use storage outside the live Home store")
+    with (parent / ".legacy-snapshot.lock").open("ab") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if os.path.lexists(destination):
+            raise ValueError("Snapshot destination already exists")
+        ledger = bounded_read(store, "state.json")
+        with TemporaryDirectory(dir=parent, prefix=".legacy-copy-") as temporary:
+            stage = Path(temporary) / "snapshot"
+            stage.mkdir()
+            rows, size = copy_objects(store / "objects", stage, json.loads(ledger))
+            write_metadata(stage / "legacy-state.json", ledger)
+            index = {"schema": "dm.home-legacy-snapshot/v1", "ledger_sha256": hashlib.sha256(ledger).hexdigest(),
+                     "objects": rows, "bytes": size}
+            write_metadata(stage / "index.json", encoded(index).encode())
+            receipt = verify(stage)
+            if bounded_read(store, "state.json") != ledger:
+                raise ValueError("Live legacy ledger changed during snapshot")
+            sync_directory(stage / "blobs")
+            sync_directory(stage)
+            stage.rename(destination)
+            sync_directory(parent)
+            return receipt
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="action", required=True)
+    copy = commands.add_parser("snapshot")
+    copy.add_argument("--store", type=Path, required=True)
+    copy.add_argument("--destination", type=Path, required=True)
+    check = commands.add_parser("verify")
+    check.add_argument("snapshot", type=Path)
+    args = parser.parse_args()
+    receipt = snapshot(args.store, args.destination) if args.action == "snapshot" else verify(args.snapshot)
+    print(encoded(receipt))
+
+
+if __name__ == "__main__":
+    main()

@@ -69,3 +69,20 @@ staging to one candidate and one recoverable predecessor per pair.
 
 This is a migration plan, not a deployed operation. It makes no changes to
 the existing tool launchers, Emma's legacy service or any pair's Home.
+
+## Offline legacy snapshot
+
+Use `daimon-home-legacy-snapshot snapshot --store LEGACY_STORE --destination
+PRIVATE_STAGE/legacy` to retain the exact publication ledger and its referenced
+regular files outside the live store. The destination's parent must be owner-only.
+The tool validates legacy edition digests, deduplicates the byte copy by SHA-256,
+verifies the complete copy, and checks that the source ledger did not change.
+The JSON receipt exposes counts and a ledger fingerprint only.
+`daimon-home-legacy-snapshot verify PRIVATE_STAGE/legacy` rechecks the bytes
+against the ledger and inventory.
+
+Keep one accepted snapshot for the current migration attempt. The copy holds
+old and current visibility and reader metadata, link and edition IDs, and
+referenced file bytes. It does not import them into the DAC registry, restore
+credentials, activate routes or grant archive access. Keep the entire
+directory private and use the same verified operation for subsequent adoption.
