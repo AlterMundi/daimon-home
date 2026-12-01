@@ -146,3 +146,10 @@ changes independently of the public resource revision.
 This covers handing off a DAC store between compatible runtimes. Separate
 legacy storage and copied databases need an independently verified final
 import and effect recovery before a writer cutover.
+
+After qualifying the selected writer, start the pair's DAC receiver with
+`--follow-home-catalog` in place of `--legacy-snapshot`. Both projections then
+follow the current visitor catalog from the selected gateway, including later
+publications, new editions and revoked grants. The stable same-origin viewer
+rechecks access when opened. The snapshot option remains available for a
+bounded pre-cutover preview and compatible rollback.

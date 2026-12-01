@@ -215,19 +215,22 @@ def main():
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--writer-epoch", type=int, default=0)
     parser.add_argument("--web-dir", type=Path)
-    parser.add_argument("--legacy-snapshot", type=Path)
+    publications = parser.add_mutually_exclusive_group()
+    publications.add_argument("--legacy-snapshot", type=Path)
+    publications.add_argument("--follow-home-catalog", action="store_true")
     parser.add_argument("--shared-origin")
     parser.add_argument("--shared-identity")
     args = parser.parse_args()
     if bool(args.shared_origin) != bool(args.shared_identity):
         parser.error("provide both shared session arguments")
     shared_session = SharedSession(args.shared_origin, args.shared_identity) if args.shared_origin else None
-    if args.legacy_snapshot and not shared_session:
-        parser.error("the private snapshot needs the existing shared browser authority")
+    project_catalog = args.legacy_snapshot is not None or args.follow_home_catalog
+    if project_catalog and not shared_session:
+        parser.error("the Home catalog needs the existing shared browser authority")
     os.umask(0o077)
     registry = Registry(args.state, json.loads(args.identity.read_text()), writer_epoch=args.writer_epoch)
     web = load_web(args.web_dir) if args.web_dir else None
-    legacy = LegacyCatalog(args.legacy_snapshot, registry.home, shared_session) if args.legacy_snapshot else None
+    legacy = LegacyCatalog(args.legacy_snapshot, registry.home, shared_session) if project_catalog else None
     with serve(registry, ("127.0.0.1", args.port), shared_session=shared_session, web=web,
                legacy_catalog=legacy) as http:
         http.serve_forever()
