@@ -92,3 +92,19 @@ on the same filesystem. Immutable bytes are hard-linked from the private copy,
 so the rehearsal does not store them twice. Treat the restored tree as read-only.
 This prepares a broker check without replacing either serving route. Keep real
 browser authorization at the original Home authority while qualifying the copy.
+
+## DAC catalog rehearsal
+
+A receiver can select the private copy with `--legacy-snapshot` alongside the
+existing shared same-origin session options. For each authenticated browser
+view, Home intersects the snapshot's exact selected editions with the current
+visitor-filtered gateway catalog. The same publication surface is used by the
+web and the house. The existing gateway remains the publication and access
+authority. The snapshot is never used as proof of access. A newer upstream
+edition is excluded until the copy is verified again.
+
+The rehearsal also exposes the already-authorized stable viewer references at
+`/migration/catalog`. The gateway still opens those references and applies
+its normal audience checks. This does not promote the copied files to the
+active gateway backend. Keep the existing publisher and route active until
+authority, viewer navigation and byte serving are qualified together.

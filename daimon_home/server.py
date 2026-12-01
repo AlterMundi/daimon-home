@@ -8,6 +8,7 @@ from threading import BoundedSemaphore
 from time import monotonic, sleep
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from .legacy_catalog import LegacyCatalog
 from .registry import Failure, Registry, require
 from .surface import CATALOG, SURFACE, project
 from .shared_session import SharedSession
@@ -49,7 +50,7 @@ MANIFEST = {
 }
 
 
-def serve(registry, address=("127.0.0.1", 0), *, shared_session=None, web=None):
+def serve(registry, address=("127.0.0.1", 0), *, shared_session=None, web=None, legacy_catalog=None):
     streams = BoundedSemaphore(12)
 
     class HomeHandler(BaseHTTPRequestHandler):
@@ -92,8 +93,16 @@ def serve(registry, address=("127.0.0.1", 0), *, shared_session=None, web=None):
             ref = shared_session.actor(self.headers.get("Cookie"))
             return registry.browser_actor(ref)
 
+        def legacy(self):
+            if not legacy_catalog or self.headers.get("Authorization") is not None:
+                return []
+            return legacy_catalog.visible(self.headers.get("Cookie"))
+
         def events(self, actor, ref):
             since = registry.read(actor, ref)["revision"]
+            observe_legacy = bool(legacy_catalog and ref == registry.home
+                                  and self.headers.get("Authorization") is None)
+            prior_legacy = self.legacy() if observe_legacy else []
             if not streams.acquire(blocking=False):
                 raise Failure(503, "capacity")
             try:
@@ -107,14 +116,19 @@ def serve(registry, address=("127.0.0.1", 0), *, shared_session=None, web=None):
                 while monotonic() < deadline:
                     sleep(.25)
                     try:
+                        legacy_changed = False
                         if shared_session and self.headers.get("Authorization") is None and monotonic() >= next_auth:
                             if self.actor() != actor:
                                 return
+                            if observe_legacy:
+                                visible = self.legacy()
+                                legacy_changed = visible != prior_legacy
+                                prior_legacy = visible
                             next_auth = monotonic() + 2
                         revision = registry.read(actor, ref)["revision"]
                     except Failure:
                         return
-                    if revision != since:
+                    if revision != since or legacy_changed:
                         if shared_session and self.headers.get("Authorization") is None:
                             try:
                                 if self.actor() != actor:
@@ -144,6 +158,8 @@ def serve(registry, address=("127.0.0.1", 0), *, shared_session=None, web=None):
                 if self.command == "GET" and path == "/access/self":
                     return self.send(200, {"home": registry.home, "actor": actor[0], "role": actor[1]})
                 if self.command == "GET":
+                    if path == "/migration/catalog" and legacy_catalog:
+                        return self.send(200, {"entries": self.legacy()})
                     if path.startswith("/resources/"):
                         return self.send(200, registry.read(actor, unquote(path[len("/resources/"):])))
                     ref = query.get("ref", [""])[0]
@@ -156,7 +172,7 @@ def serve(registry, address=("127.0.0.1", 0), *, shared_session=None, web=None):
                         if query.get("catalog") != [CATALOG]:
                             raise Failure(406, "invalid")
                         return self.send(200, {"ref": ref, "revision": snapshot["revision"],
-                                               "messages": project(snapshot, actor[1] != "reader")})
+                                               "messages": project(snapshot, actor[1] != "reader", legacy=self.legacy())})
                 if self.command == "POST" and path.startswith("/actions/"):
                     name = unquote(path[len("/actions/"):])
                     if name not in ACTIONS:
@@ -198,16 +214,21 @@ def main():
     parser.add_argument("--identity", type=Path, required=True)
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--web-dir", type=Path)
+    parser.add_argument("--legacy-snapshot", type=Path)
     parser.add_argument("--shared-origin")
     parser.add_argument("--shared-identity")
     args = parser.parse_args()
     if bool(args.shared_origin) != bool(args.shared_identity):
         parser.error("provide both shared session arguments")
     shared_session = SharedSession(args.shared_origin, args.shared_identity) if args.shared_origin else None
+    if args.legacy_snapshot and not shared_session:
+        parser.error("the private snapshot needs the existing shared browser authority")
     os.umask(0o077)
     registry = Registry(args.state, json.loads(args.identity.read_text()))
     web = load_web(args.web_dir) if args.web_dir else None
-    with serve(registry, ("127.0.0.1", args.port), shared_session=shared_session, web=web) as http:
+    legacy = LegacyCatalog(args.legacy_snapshot, registry.home, shared_session) if args.legacy_snapshot else None
+    with serve(registry, ("127.0.0.1", args.port), shared_session=shared_session, web=web,
+               legacy_catalog=legacy) as http:
         http.serve_forever()
 
 

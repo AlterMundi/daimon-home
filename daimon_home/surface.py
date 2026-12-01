@@ -10,7 +10,7 @@ def literal(value):
     return re.sub(r"([!#$%&()*+,./:;<=>?@\[\]\\^`_{|}~-])", r"\\\1", value)
 
 
-def project(snapshot, can_publish):
+def project(snapshot, can_publish, *, legacy=()):
     components = [
         {"id": "root", "component": "Column", "children": ["heading"]},
         {"id": "heading", "component": "Text", "text": "Home"},
@@ -37,6 +37,14 @@ def project(snapshot, can_publish):
             key = "publication_" + entry["ref"] + "_" + field
             components.append({"id": key, "component": "Text", "text": literal(entry[field])})
             children.append(key)
+    if legacy:
+        components.append({"id": "legacy_heading", "component": "Text", "text": "Publicaciones del Home"})
+        children.append("legacy_heading")
+    for entry in legacy:
+        key = "legacy_" + entry["ref"]
+        text = " · ".join(literal(entry[field]) for field in ("title", "content") if entry[field])
+        components.append({"id": key, "component": "Text", "text": text})
+        children.append(key)
     return [{ "version": "1.0", "createSurface": {
         "surfaceId": SURFACE, "catalogId": CATALOG, "sendDataModel": True,
         "components": components, "dataModel": model,
