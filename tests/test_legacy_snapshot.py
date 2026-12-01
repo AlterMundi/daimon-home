@@ -29,9 +29,10 @@ class LegacySnapshotTest(unittest.TestCase):
             destination = root / "preview"
             actual = snapshot(legacy, destination)
             self.assertEqual(actual, verify(destination))
-            self.assertEqual(actual["historical_editions"], 1)
             self.assertEqual(actual["bytes"], len(payload))
-            self.assertEqual((destination / "legacy-state.json").read_bytes(), raw)
+            imported = json.loads((destination / "legacy-state.json").read_bytes())
+            self.assertNotIn("versions", imported["entries"][0])
+            self.assertEqual(imported["entries"][0]["visibility"], "human")
             with self.assertRaisesRegex(ValueError, "already exists"):
                 snapshot(legacy, destination)
             (destination / "blobs" / hashlib.sha256(payload).hexdigest()).write_bytes(b"wrong")

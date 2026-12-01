@@ -61,15 +61,14 @@ def selections(ledger):
     if ledger["schema"] != 1 or not isinstance(ledger["entries"], list):
         raise ValueError("Unsupported legacy ledger")
     for entry in ledger["entries"]:
-        for version in [entry, *entry.get("versions", [])]:
-            if version["kind"] == "link":
-                continue
-            if version["kind"] != "artifact":
-                raise ValueError("Unsupported legacy publication kind")
-            directory = components(version["object"])
-            if len(directory) != 1:
-                raise ValueError("Invalid legacy object ID")
-            yield version, directory
+        if entry["kind"] == "link":
+            continue
+        if entry["kind"] != "artifact":
+            raise ValueError("Unsupported legacy publication kind")
+        directory = components(entry["object"])
+        if len(directory) != 1:
+            raise ValueError("Invalid legacy object ID")
+        yield entry, directory
 
 
 def copy_objects(source, stage, ledger):
@@ -130,8 +129,11 @@ def verify(snapshot):
             or index["ledger_sha256"] != hashlib.sha256(ledger).hexdigest()):
         raise ValueError("Legacy ledger identity differs")
     rows = index["objects"]
+    legacy = json.loads(ledger)
+    if any("versions" in entry for entry in legacy["entries"]):
+        raise ValueError("Snapshot must keep only currently selected editions")
     used = set()
-    for version, directory in selections(json.loads(ledger)):
+    for version, directory in selections(legacy):
         digests = []
         for filename in version["files"]:
             path = "/".join((*directory, *components(filename)))
@@ -157,9 +159,7 @@ def verify(snapshot):
         with open_file(snapshot, ("blobs", digest)) as stream:
             if os.fstat(stream.fileno()).st_size != size or hashlib.file_digest(stream, "sha256").hexdigest() != digest:
                 raise ValueError("Snapshot blob differs")
-    legacy = json.loads(ledger)
     return {"ledger_sha256": index["ledger_sha256"], "legacy_entries": len(legacy["entries"]),
-            "historical_editions": sum(len(entry.get("versions", [])) for entry in legacy["entries"]),
             "object_paths": len(rows), "blobs": len(sizes), "bytes": index["bytes"]}
 
 
@@ -189,7 +189,11 @@ def snapshot(store, destination):
         fcntl.flock(lock, fcntl.LOCK_EX)
         if os.path.lexists(destination):
             raise ValueError("Snapshot destination already exists")
-        ledger = bounded_read(store, "state.json")
+        original = bounded_read(store, "state.json")
+        state = json.loads(original)
+        ledger = encoded({**state, "entries": [
+            {k: v for k, v in entry.items() if k != "versions"} for entry in state["entries"]
+        ]}).encode()
         with TemporaryDirectory(dir=parent, prefix=".legacy-copy-") as temporary:
             stage = Path(temporary) / "snapshot"
             stage.mkdir()
@@ -199,7 +203,7 @@ def snapshot(store, destination):
                      "objects": rows, "bytes": size}
             write_metadata(stage / "index.json", encoded(index).encode())
             receipt = verify(stage)
-            if bounded_read(store, "state.json") != ledger:
+            if bounded_read(store, "state.json") != original:
                 raise ValueError("Live legacy ledger changed during snapshot")
             sync_directory(stage / "blobs")
             sync_directory(stage)
