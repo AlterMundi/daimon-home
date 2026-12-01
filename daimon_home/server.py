@@ -213,6 +213,7 @@ def main():
     parser.add_argument("--state", type=Path, required=True)
     parser.add_argument("--identity", type=Path, required=True)
     parser.add_argument("--port", type=int, required=True)
+    parser.add_argument("--writer-epoch", type=int, default=0)
     parser.add_argument("--web-dir", type=Path)
     parser.add_argument("--legacy-snapshot", type=Path)
     parser.add_argument("--shared-origin")
@@ -224,7 +225,7 @@ def main():
     if args.legacy_snapshot and not shared_session:
         parser.error("the private snapshot needs the existing shared browser authority")
     os.umask(0o077)
-    registry = Registry(args.state, json.loads(args.identity.read_text()))
+    registry = Registry(args.state, json.loads(args.identity.read_text()), writer_epoch=args.writer_epoch)
     web = load_web(args.web_dir) if args.web_dir else None
     legacy = LegacyCatalog(args.legacy_snapshot, registry.home, shared_session) if args.legacy_snapshot else None
     with serve(registry, ("127.0.0.1", args.port), shared_session=shared_session, web=web,

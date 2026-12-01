@@ -13,6 +13,7 @@ daimon-home-dac = "daimon_home.server:main"
 daimon-home-dac-onboarding = "daimon_home.onboarding:main"
 daimon-home-dac-publisher = "daimon_home.publisher:main"
 daimon-home-legacy-snapshot = "daimon_home.legacy_snapshot:main"
+daimon-home-dac-writer = "daimon_home.write_fence:main"
 
 [tool.setuptools]
 packages = ["daimon_home"]

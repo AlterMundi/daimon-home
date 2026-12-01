@@ -28,8 +28,10 @@ def require(condition):
 
 
 class Registry:
-    def __init__(self, path, identity):
+    def __init__(self, path, identity, *, writer_epoch=0):
         self.path = path
+        require(type(writer_epoch) is int and 0 <= writer_epoch < 2**63)
+        self.writer_epoch = writer_epoch
         require(isinstance(identity, dict) and set(identity) == {"home", "actors"})
         self.home = identity["home"]
         actors = identity["actors"]
@@ -52,17 +54,44 @@ class Registry:
             db.execute("CREATE TABLE IF NOT EXISTS receipts (actor TEXT, action TEXT, key TEXT, body TEXT, result TEXT, PRIMARY KEY(actor, action, key))")
             db.execute("INSERT OR IGNORE INTO home VALUES(1, ?, ?)", (self.home, uuid4().hex))
             require(db.execute("SELECT ref FROM home").fetchone()[0] == self.home)
+            db.execute("CREATE TABLE IF NOT EXISTS write_fence (id INTEGER PRIMARY KEY CHECK(id=1), epoch INTEGER NOT NULL)")
+            db.execute("INSERT OR IGNORE INTO write_fence VALUES(1, 0)")
 
     @contextmanager
     def connection(self, write=False):
         db = sqlite3.connect(self.path, timeout=5)
         db.row_factory = sqlite3.Row
+        db.create_function("home_writer_epoch", 0, lambda: self.writer_epoch)
         try:
             with db:
                 db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
                 yield db
         finally:
             db.close()
+
+    @staticmethod
+    def writer_state(db):
+        state = db.execute("SELECT epoch, revision FROM write_fence CROSS JOIN home").fetchone()
+        return dict(state)
+
+    def advance_writer(self, *, expected_epoch, expected_revision):
+        require(type(expected_epoch) is int and 0 <= expected_epoch < 2**63 - 1
+                and isinstance(expected_revision, str) and 0 < len(expected_revision) <= 128)
+        with self.connection(write=True) as db:
+            state = self.writer_state(db)
+            if state != {"epoch": expected_epoch, "revision": expected_revision}:
+                raise Failure(409, "stale")
+            # Every supported DAC write commits its revision in the same
+            # transaction. Roll that transaction back for a stale or older
+            # executable, even if it never calls the explicit epoch check.
+            db.execute("""
+                CREATE TRIGGER IF NOT EXISTS home_revision_fence
+                BEFORE UPDATE OF revision ON home
+                WHEN home_writer_epoch() != (SELECT epoch FROM write_fence)
+                BEGIN SELECT RAISE(ABORT, 'stale_home_writer'); END
+            """)
+            db.execute("UPDATE write_fence SET epoch = epoch + 1")
+            return self.writer_state(db)
 
     def actor(self, header):
         if not header or not header.startswith("Bearer ") or len(header) > 512:
@@ -137,13 +166,16 @@ class Registry:
                 and isinstance(expected, str) and len(expected) <= 128 and isinstance(args, dict))
         body = token_digest(encoded(command))
         with self.connection(write=True) as db:
+            state = self.writer_state(db)
+            if state["epoch"] != self.writer_epoch:
+                raise Failure(409, "stale")
             previous = db.execute("SELECT body, result FROM receipts WHERE actor=? AND action=? AND key=?",
                                   (actor[0], action, key)).fetchone()
             if previous:
                 if previous["body"] != body:
                     raise Failure(409, "invalid")
                 return json.loads(previous["result"])
-            if expected != self.snapshot(db, actor)["revision"]:
+            if expected != state["revision"]:
                 raise Failure(409, "stale")
             if db.execute("SELECT COUNT(*) FROM receipts").fetchone()[0] >= 1024:
                 raise Failure(409, "capacity")

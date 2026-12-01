@@ -2,6 +2,7 @@
 from contextlib import closing
 import json
 from pathlib import Path
+import sqlite3
 from secrets import token_urlsafe
 import tempfile
 from threading import Thread
@@ -10,9 +11,10 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from daimon_home.registry import Registry, token_digest
+from daimon_home.registry import Failure, Registry, token_digest
 from daimon_home.server import serve
 from daimon_home.surface import CATALOG
+from daimon_home.write_fence import status as writer_status
 
 
 class HomeHTTPTest(unittest.TestCase):
@@ -105,6 +107,39 @@ class HomeHTTPTest(unittest.TestCase):
             self.call(ref, "Guest", status=403)
         self.assertNotIn("Official link", json.dumps(self.call(self.surface, "Guest")))
         self.assertIn("Official link", json.dumps(self.call(self.surface, "Muse")))
+
+    def test_writer_handoff_retains_confirmed_effects_and_fences_predecessors(self):
+        action = "home.publish"
+        ada, muse = ("Ada", "human"), ("Muse", "daimon")
+        before = writer_status(self.db, self.config["home"])
+        note = {"title": "Before handoff", "kind": "note", "content": "Confirmed note", "readers": ["Guest"]}
+        first = self.command("Ada", "first", note)
+        with self.assertRaises(Failure):
+            self.registry.advance_writer(expected_epoch=0, expected_revision=before["revision"])
+        handoff = self.registry.advance_writer(expected_epoch=0, expected_revision=first["revision"])
+        self.assertEqual(handoff, {"epoch": 1, "revision": first["revision"]})
+        self.assertEqual(self.command("Ada", "stale-writer", note, status=409)["reason"], "stale")
+
+        with closing(sqlite3.connect(self.db)) as older:
+            with self.assertRaises(sqlite3.OperationalError), older:
+                older.execute("INSERT INTO publications VALUES('unconfirmed', 'missing', '[]')")
+                older.execute("UPDATE home SET revision='unfenced'")
+        successor = Registry(self.db, self.config, writer_epoch=1)
+        command = {"target": self.config["home"], "expectedRevision": first["revision"],
+                   "idempotencyKey": "second", "args": {**note, "title": "After handoff"}}
+        admitted = successor.apply(muse, action, command)
+        self.assertEqual(writer_status(self.db, self.config["home"])["revision"], admitted["revision"])
+        self.assertEqual(self.call(self.home, "Ada")["revision"], admitted["revision"])
+        recovery = self.registry.advance_writer(expected_epoch=1, expected_revision=admitted["revision"])
+        self.assertEqual(recovery, {"epoch": 2, "revision": admitted["revision"]})
+        restored = Registry(self.db, self.config, writer_epoch=2)
+        self.assertEqual(restored.apply(muse, action, command), admitted)
+        with self.assertRaises(Failure):
+            successor.apply(muse, action, command)
+        with restored.connection() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM publications").fetchone()[0], 2)
+        self.assertEqual(len(restored.read(ada, self.config["home"])["data"]["publications"]), 2)
+        self.assertEqual(len(restored.read(("Guest", "reader"), self.config["home"])["data"]["publications"]), 2)
 
     def test_invalid_link_and_preserved_private_revision(self):
         initial = self.call(self.home, "Guest")
