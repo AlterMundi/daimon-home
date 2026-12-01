@@ -158,3 +158,28 @@ A visitor authenticated by the same-origin Home authority can open the live
 projection without a separate DAC account. The Home catalog still filters
 each publication, and that login does not add any note grant or write
 privilege to the DAC registry.
+
+## What each pair reviews
+
+Use a private preview bound to the verified owner of its house. Give the
+pair the web entry, house, source Home and exact plan ID, with the counts
+of selected publications and files. Include any paths or audience behavior
+deferred by the candidate. The preview must show the pair's own data and
+existing permissions. Keep credentials, audience membership lists and
+private operational paths out of the review record.
+
+Bind the pair's confirmation to that exact plan and source revision. Check
+the actual revision again while both writers are locked. If the publication
+selection or audience changed, update and reverify the preview before using
+the original plan. The recorded confirmation moves only that pair.
+
+For a legacy writer that already supports exact-digest sync, the successor
+can serve the same verified broker projection from the private materialized
+copy. Preserve current per-publication retention settings independently of
+old editions and settled operation history. Verify one stable file read
+against its expected edition, private denial and the local publisher's exact
+receipt after selecting the candidate. Before any new write, the retained
+original binding and store can be restored. After a new confirmed write,
+recover compatible service against the selected state before considering
+a move back to another store. A runtime rollback and a data rollback are
+separate operations.

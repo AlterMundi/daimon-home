@@ -87,9 +87,11 @@ The private DAC listener can reuse the existing paired Home browser session
 when both entrances share their HTTPS origin. Start it with
 `--shared-origin HTTPS_ORIGIN --shared-identity http://127.0.0.1:PORT/access/identity`.
 The authority is selected at startup. Each browser request is revalidated by
-that authority. The receiver derives the role from the pair's registry,
-never from HTTP actor headers. POST requires the selected browser Origin.
-Native callers keep their own bearer credentials.
+that authority. The receiver derives the role from the pair's registry and,
+in live catalog mode, treats other verified humans as read-only visitors.
+It does not accept an HTTP actor header or give a visitor any DAC note grant.
+POST requires the selected browser Origin. Native callers keep their own
+bearer credentials.
 
 Configure one `houseHomeDac` installation in Holodeck, with `owner`,
 `homeRef`, `resource`, `surface: "publications"` and `base` (a private
@@ -104,3 +106,19 @@ dependencies there. Pass `--web-dir OUTPUT` to the Home receiver. Publish
 the receiver through an existing same-origin route with a trailing slash
 and strip that prefix on the upstream HTTP request. The HTML and script
 use the same session, Home reference and DAC actions as the house.
+
+## Real visitor acceptance
+
+Use a disposable note whose first edition already names the intended reader.
+Each participant signs in with their own existing Home session. Choose two
+visitors who can both enter the same house independently of the note's
+audience, so a refusal at the house entrance cannot count as proof of
+publication filtering. In both web and house, the granted reader sees the
+same exact edition and the other visitor sees the surface without the note.
+The pair revokes the note grant while the granted visitor retains both
+views open. Verify removal in both places and repeat the read after reconnect.
+
+Record the serving versions, edition, allowed and denied observations and
+the confirmed revocation revision. Never retain browser sessions or tokens
+in the receipt. A synthetic session can check the transport but cannot
+qualify the experience of an independently signed-in visitor.
