@@ -13,22 +13,21 @@ has separate identity bindings, grants, storage, and writer credentials.
 
 ## Carry forward and verify
 
-1. Inventory the pair's actual resources, published selections, immutable
-   editions, durable addresses, audience decisions, readers and owner binding.
+1. Inventory the pair's actual resources, current published selections,
+   durable addresses, audience decisions, readers and owner binding.
    Include referenced bytes and the hashes needed to verify them. Carry forward
    pending operation references as evidence. Resolve uncertainty in the
    original writer before replaying anything. Obtain the export through the
    existing pair-authorized route.
 2. Import into a private staging Home with a fixed source revision and import
-   receipt. Reuse resource and edition identities or retain a verified alias
-   map where the import format requires a translation. Keep current and
-   historical grants independent. Provision fresh destination credentials
+   receipt. Reuse stable resource identities or retain a verified alias
+   map where the import format requires a translation. Carry the current edition
+   and its effective grant. Provision fresh destination credentials
    tied to the same actors. Keep credentials, existing browser sessions and
    private unrelated state outside the export.
 3. Compare exact counts, content hashes, selected editions and grants. Check
    web and Holodeck as the pair, an invited reader, a denied reader and a
-   reader whose access was revoked. Compare a stable link and a pinned older
-   edition. Use another pair's legitimate actor to prove isolation on a
+   reader whose access was revoked. Compare each stable link and its selected content. Use another pair's legitimate actor to prove isolation on a
    shared host.
 4. Only switch when the destination supports every needed resource and
    permission. The note/link MVP cannot yet carry static artifact bytes,
@@ -69,3 +68,27 @@ staging to one candidate and one recoverable predecessor per pair.
 
 This is a migration plan, not a deployed operation. It makes no changes to
 the existing tool launchers, Emma's legacy service or any pair's Home.
+
+## Offline legacy snapshot
+
+Use `daimon-home-legacy-snapshot snapshot --store LEGACY_STORE --destination
+PRIVATE_STAGE/legacy` to retain current publications and their referenced
+regular files outside the live store. The destination's parent must be owner-only.
+The tool validates current edition digests, deduplicates the byte copy by SHA-256,
+verifies the complete copy, and checks that the source ledger did not change.
+The JSON receipt exposes counts and a ledger fingerprint only.
+`daimon-home-legacy-snapshot verify PRIVATE_STAGE/legacy` rechecks the bytes
+against the ledger and inventory.
+
+Keep one accepted snapshot for the current migration attempt. The copy holds the current visibility and reader metadata, link and selected
+edition IDs, and currently referenced file bytes. It does not import them into the DAC registry, restore
+credentials, activate routes or grant archive access. Keep the entire
+directory private and use the same verified operation for subsequent adoption.
+
+Use `daimon-home-legacy-snapshot materialize PRIVATE_STAGE/legacy --destination
+PRIVATE_STAGE/broker-preview` to reconstruct the selected ledger and its
+`objects` tree in the existing broker's layout. Both directories must reside
+on the same filesystem. Immutable bytes are hard-linked from the private copy,
+so the rehearsal does not store them twice. Treat the restored tree as read-only.
+This prepares a broker check without replacing either serving route. Keep real
+browser authorization at the original Home authority while qualifying the copy.
