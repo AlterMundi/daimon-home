@@ -93,6 +93,21 @@ so the rehearsal does not store them twice. Treat the restored tree as read-only
 This prepares a broker check without replacing either serving route. Keep real
 browser authorization at the original Home authority while qualifying the copy.
 
+## Final legacy checkpoint
+
+Before selecting a private copy, obtain the full committed digest from the
+existing Home gateway. Run `daimon-home-legacy-snapshot checkpoint SNAPSHOT
+--store LEGACY_STORE --committed-digest DIGEST`. The command verifies the
+copied bytes and compares both the broker projection and current-only ledger
+while holding the source writer lock. It refuses if that writer is busy, a
+derived publish or retirement is unsettled, the source differs from the
+committed projection, or the private copy predates the latest selection.
+
+The checkpoint observes a revision and then releases the lock. At activation
+the operator still needs to block admission to the old writer and compare the
+receipt against the actual selected revision. This command observes state and
+does not switch either writer or replay any publish operation.
+
 ## DAC catalog rehearsal
 
 A receiver can select the private copy with `--legacy-snapshot` alongside the

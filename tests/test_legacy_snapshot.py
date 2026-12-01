@@ -1,10 +1,12 @@
+import fcntl
 import hashlib
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from daimon_home.legacy_snapshot import materialize, snapshot, verify
+from daimon_home.legacy_snapshot import checkpoint, materialize, snapshot, verify
+from daimon_home.registry import encoded
 
 
 class LegacySnapshotTest(unittest.TestCase):
@@ -59,3 +61,37 @@ class LegacySnapshotTest(unittest.TestCase):
             with self.assertRaises(OSError):
                 snapshot(legacy, root / "preview")
             self.assertFalse((root / "preview").exists())
+
+
+    def test_final_checkpoint_reconciles_confirmed_current_state_under_writer_lock(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            legacy = root / "source"
+            legacy.mkdir()
+            writer, state = legacy / "writer.lock", legacy / "state.json"
+            writer.touch()
+            original = {"schema": 1, "entries": [{
+                "kind": "link", "url": "https://example.test/one", "versions": [],
+            }]}
+            state.write_text(encoded(original))
+            staged = root / "copy"
+            snapshot(legacy, staged)
+            digest = hashlib.sha256(encoded(original).encode()).hexdigest()
+            self.assertEqual(checkpoint(legacy, staged, committed_digest=digest)["legacy_entries"], 1)
+            with writer.open("rb") as locked:
+                fcntl.flock(locked, fcntl.LOCK_EX)
+                with self.assertRaisesRegex(ValueError, "writer is busy"):
+                    checkpoint(legacy, staged, committed_digest=digest)
+            (legacy / "derived-history").mkdir()
+            journal = legacy / "derived-history" / "one.json"
+            journal.write_text('{"phase":"prepared"}')
+            with self.assertRaisesRegex(ValueError, "operation pending"):
+                checkpoint(legacy, staged, committed_digest=digest)
+            journal.write_text('{"phase":"settled"}')
+            original["entries"][0]["url"] = "https://example.test/two"
+            state.write_text(encoded(original))
+            with self.assertRaisesRegex(ValueError, "differs from the confirmed authority"):
+                checkpoint(legacy, staged, committed_digest=digest)
+            new_digest = hashlib.sha256(encoded(original).encode()).hexdigest()
+            with self.assertRaisesRegex(ValueError, "Current selection changed"):
+                checkpoint(legacy, staged, committed_digest=new_digest)
