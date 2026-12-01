@@ -18,9 +18,11 @@ class ExistingAuthority:
     def __init__(self):
         self.permitted = {"invited"}
         self.version = self.edition
+        self.title = "Current title"
 
     def catalog(self, cookie):
-        entry = {"resource_ref": "dm:resource:v1:" + self.ref, "version_ref": self.version}
+        entry = {"resource_ref": "dm:resource:v1:" + self.ref, "version_ref": self.version,
+                 "title": self.title, "summary": "", "url": "https://ignored.example/"}
         return {"access_contract": "dm.resource-access/v1", "home_ref": self.home,
                 "entries": [entry] if cookie in self.permitted else []}
 
@@ -60,3 +62,24 @@ class LegacyCatalogTest(unittest.TestCase):
             gateway.home = "f" * 32
             with self.assertRaises(Failure):
                 catalog.visible("invited")
+
+
+    def test_live_catalog_follows_new_editions_and_current_visitor_grants(self):
+        gateway = ExistingAuthority()
+        catalog = LegacyCatalog(None, "home:" + gateway.home, gateway)
+        first, = catalog.visible("invited")
+        self.assertEqual(first["edition"], gateway.edition)
+        self.assertEqual(first["url"], gateway.origin + "/view/" + gateway.ref)
+        gateway.version = "d" * 64
+        gateway.title = "New edition"
+        changed, = catalog.visible("invited")
+        self.assertEqual(changed["title"], "New edition")
+        self.assertEqual(changed["edition"], gateway.version)
+        self.assertEqual(changed["url"], first["url"])
+        self.assertEqual(catalog.visible("unrelated"), [])
+        gateway.permitted.clear()
+        self.assertEqual(catalog.visible("invited"), [])
+        gateway.permitted.add("invited")
+        gateway.title = []
+        with self.assertRaises(Failure):
+            catalog.visible("invited")

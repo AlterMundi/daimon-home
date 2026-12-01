@@ -3,6 +3,7 @@ import json
 from threading import Thread
 from time import time
 
+from daimon_home.legacy_catalog import LegacyCatalog
 from daimon_home.server import serve
 from daimon_home.shared_session import SharedSession
 import test_dac
@@ -13,7 +14,8 @@ class SharedAuthorityTest(test_dac.HomeHTTPTest):
         # Use the real DAC request handler and a loopback identity authority.
         super().setUp()
         self.origin = "https://home.example.test"
-        sessions = {"owner": "Ada", "guest": "Guest", "other": "Neighbor"}
+        sessions = {"owner": "Ada", "guest": "Guest", "other": "Neighbor", "visitor": "Unregistered"}
+        self.visitor_can_read = True
         self.sessions = sessions
 
         class Authority(BaseHTTPRequestHandler):
@@ -25,7 +27,15 @@ class SharedAuthorityTest(test_dac.HomeHTTPTest):
                 status = 200 if inner.headers["Host"] == "home.example.test" and name else 401
                 inner.send_response(status)
                 inner.end_headers()
-                if status == 200:
+                if status == 200 and inner.path == "/catalog.json":
+                    entries = []
+                    if name == "Unregistered" and self.visitor_can_read:
+                        entries.append({"resource_ref": "dm:resource:v1:" + "a" * 32,
+                                        "version_ref": "b" * 64, "title": "Allowed catalog artifact",
+                                        "summary": "One stable link"})
+                    inner.wfile.write(json.dumps({"access_contract": "dm.resource-access/v1",
+                                                  "home_ref": self.config["home"], "entries": entries}).encode())
+                elif status == 200:
                     inner.wfile.write(json.dumps({
                         "contract": "dm.home-session/v1", "origin": self.origin, "expires": time() + 60,
                         "actor": {"kind": "human", "ref": name, "revision": "verified"},
@@ -42,7 +52,8 @@ class SharedAuthorityTest(test_dac.HomeHTTPTest):
 
         self.addCleanup(stop_authority)
         browser = SharedSession(self.origin, f"http://127.0.0.1:{self.authority.server_port}/access/identity")
-        self.browser_server = serve(self.registry, shared_session=browser)
+        self.browser_server = serve(self.registry, shared_session=browser,
+                                    legacy_catalog=LegacyCatalog(None, self.config["home"], browser))
         browser_thread = Thread(target=self.browser_server.serve_forever)
         browser_thread.start()
 
@@ -86,3 +97,29 @@ class SharedAuthorityTest(test_dac.HomeHTTPTest):
         browser(edition, "guest", 403)
         self.sessions.pop("owner")
         browser("/access/self", "owner", 401)
+
+
+    def test_verified_catalog_visitor_needs_no_local_account_or_dac_write_grant(self):
+        from urllib.error import HTTPError
+        from urllib.request import Request, urlopen
+
+        self.command("Muse", "pair-note", {"title": "Pair-only DAC note", "kind": "note",
+                                           "content": "Only for the pair", "readers": []})
+        headers = {"Cookie": "__Host-home=visitor"}
+
+        def get(path):
+            with urlopen(Request(self.browser_base + path, headers=headers), timeout=4) as response:
+                return json.load(response)
+
+        self.assertEqual(get("/access/self")["role"], "reader")
+        surface = json.dumps(get(self.surface))
+        self.assertIn("Allowed catalog artifact", surface)
+        self.assertNotIn("Pair-only DAC note", surface)
+        self.visitor_can_read = False
+        self.assertNotIn("Allowed catalog artifact", json.dumps(get(self.surface)))
+        action = Request(self.browser_base + "/actions/home.publish", data=b"{}",
+                         headers={**headers, "Origin": self.origin, "Content-Type": "application/json"})
+        with self.assertRaises(HTTPError) as denied:
+            urlopen(action, timeout=4)
+        with denied.exception as response:
+            self.assertEqual(response.code, 403)

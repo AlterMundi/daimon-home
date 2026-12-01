@@ -1,4 +1,4 @@
-"""Intersect the private migration copy with the current gateway visitor view."""
+"""Project the current visitor catalog through the existing Home authority."""
 import json
 import re
 
@@ -14,6 +14,10 @@ class LegacyCatalog:
     def __init__(self, snapshot, home, authority):
         self.authority = authority
         self.home = home.removeprefix("home:")
+        self.records = None
+        self.follows_current = snapshot is None
+        if self.follows_current:
+            return
         ledger = bounded_read(snapshot, "legacy-state.json")
         index = json.loads(bounded_read(snapshot, "index.json"))
         verify_contents(snapshot, ledger, index)
@@ -38,7 +42,20 @@ class LegacyCatalog:
             if not isinstance(item, dict) or not isinstance(item.get("resource_ref"), str):
                 raise Failure(503, "unavailable")
             match = RESOURCE.fullmatch(item["resource_ref"])
-            record = self.records.get(match[1]) if match else None
-            if record and record["edition"] == item.get("version_ref"):
-                result.append(record)
+            if not match:
+                continue
+            reference = match[1]
+            if self.records is None:
+                edition = item.get("version_ref")
+                title, summary = item.get("title"), item.get("summary")
+                if (not isinstance(edition, str) or not VERSION.fullmatch(edition)
+                        or not isinstance(title, str) or not 1 <= len(title) <= 1024
+                        or not isinstance(summary, str) or len(summary) > 8192):
+                    raise Failure(503, "unavailable")
+                result.append({"ref": reference, "edition": edition, "title": title,
+                               "content": summary, "url": self.authority.origin + "/view/" + reference})
+            else:
+                record = self.records.get(reference)
+                if record and record["edition"] == item.get("version_ref"):
+                    result.append(record)
         return result
