@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run a real Gateway topic and synthetic model through the daimon's Home tool."""
 import json
+import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import shlex
@@ -12,34 +13,58 @@ from urllib.request import Request, urlopen
 TITLE = "Synthetic publication"
 ANSWER = "Home publisher returned its receipt."
 ARGS = {"kind": "note", "title": TITLE, "content": "The same publication", "readers": ["reader"]}
+# The second native call sets the owner's Holodeck surface filter at publication.
+FILTERED = {"kind": "note", "title": "Surface filtered", "content": "Hidden in the house",
+            "readers": ["reader"], "hiddenOn": ["holodeck"]}
 
 
 class Provider(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
+    @staticmethod
+    def publish_tool(options):
+        selected = next((item for item in options
+                         if "home" in item.get("name", "") and "publish" in item.get("name", "")), None)
+        namespace = next((item for item in options if "home" in item.get("name", "")
+                          and any(child.get("name") == "publish" for child in item.get("tools", []))), None)
+        assert selected or namespace, [(item["type"], item.get("name")) for item in options]
+        return selected, namespace
+
+    def call(self, call_id, arguments):
+        selected, namespace = self.server.tool
+        item = {"id": call_id, "type": "function_call", "name": selected["name"] if selected else "publish",
+                "call_id": call_id, "arguments": json.dumps(arguments)}
+        if namespace:
+            item["namespace"] = namespace["name"]
+        return item
+
+    @staticmethod
+    def output(data, call_id):
+        output = next((x for x in data["input"]
+                       if x.get("call_id") == call_id and x["type"].endswith("_output")), None)
+        assert output, [(x.get("type"), x.get("call_id"), x.get("name")) for x in data["input"]]
+        assert "ref" in str(output), str(output)[:300]
+        return str(output)
+
     def do_POST(self):
         try:
             assert self.path.split("?")[0] == "/v1/responses"
             data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             if not self.server.called:
-                options = data["tools"]
-                selected = next((item for item in options
-                                 if "home" in item.get("name", "") and "publish" in item.get("name", "")), None)
-                namespace = next((item for item in options if "home" in item.get("name", "")
-                                  and any(child.get("name") == "publish" for child in item.get("tools", []))), None)
-                assert selected or namespace, [(item["type"], item.get("name")) for item in options]
+                self.server.tool = self.publish_tool(data["tools"])
                 self.server.called = True
-                item = {"id": "fixture-publish", "type": "function_call",
-                        "name": selected["name"] if selected else "publish",
-                        "call_id": "fixture-call", "arguments": json.dumps(self.server.publish_args)}
-                if namespace:
-                    item["namespace"] = namespace["name"]
+                item = self.call("fixture-call", self.server.publish_args)
+            elif not self.server.filtered:
+                output = self.output(data, "fixture-call")
+                revision = re.search(r"revision\W+([0-9a-f]{32})", output)
+                assert revision, output[:300]
+                self.server.filtered = True
+                item = self.call("fixture-filtered", {"expectedRevision": revision[1],
+                                                      "idempotencyKey": "gateway-synthetic-filtered",
+                                                      "args": FILTERED})
             else:
-                output = next((x for x in data["input"]
-                               if x.get("call_id") == "fixture-call" and x["type"].endswith("_output")), None)
-                assert output, [(x.get("type"), x.get("call_id"), x.get("name")) for x in data["input"]]
-                assert "ref" in str(output), str(output)[:300]
+                self.output(data, "fixture-filtered")
                 item = {"id": "fixture-answer", "type": "message", "role": "assistant",
                         "phase": "final_answer", "content": [{"type": "output_text", "text": ANSWER}]}
             events = [
@@ -70,7 +95,7 @@ def qualify(checkout, gateway, codex, binding, receipt):
     with urlopen(request, timeout=5) as response:
         revision = json.load(response)["revision"]
     with ThreadingHTTPServer(("127.0.0.1", 0), Provider) as provider:
-        provider.called = False
+        provider.called = provider.filtered = False
         provider.failure = None
         provider.publish_args = {"expectedRevision": revision, "idempotencyKey": "gateway-synthetic-daimon",
                                  "args": ARGS}
@@ -121,12 +146,16 @@ approval_mode = "approve"
             with urlopen(request, timeout=5) as response:
                 publications = json.load(response)["data"]["publications"]
             saved, = [entry for entry in publications if entry["title"] == TITLE]
-            assert saved["author"] == selected["actor"]
+            filtered, = [entry for entry in publications if entry["title"] == FILTERED["title"]]
+            assert saved["author"] == filtered["author"] == selected["actor"]
+            assert saved["hiddenOn"] == [] and filtered["hiddenOn"] == ["holodeck"], publications
             with receipt.open("x") as output:
-                json.dump({"result": {"ref": saved["ref"], "edition": saved["edition"]}}, output)
+                json.dump({"result": {"ref": saved["ref"], "edition": saved["edition"]},
+                           "filtered": {"ref": filtered["ref"], "edition": filtered["edition"]}}, output)
             journey.wait(lambda: journey.row("SELECT status,assistant_text FROM turns") ==
                          [('completed', ANSWER)], seconds=5)
-            print("Gateway received one native turn that used the daimon's Home publication tool.")
+            print("Gateway received one native turn that used the daimon's Home publication tool twice, "
+                  "including a Holodeck surface filter.")
         except Exception:
             if provider.failure:
                 print(provider.failure, file=sys.stderr)

@@ -44,6 +44,12 @@ their visible projection, so a pair-only publication does not change them.
 - `home.set-readers` sets current readers of a publication. Historical reads
   also require the grant recorded at the edition. To share with a newly
   invited reader, set the current grant and publish the next edition.
+- `home.set-visibility` sets the owner's per-surface filter of a publication:
+  `hiddenOn` lists the projection surfaces (`web`, `holodeck`) where it
+  is hidden; `[]` shows it on every surface. A new publication may also pass
+  `hiddenOn`; the next edition keeps the current filter. Only the pair can set
+  it. It is presentation, not access control: to grant or withhold a
+  publication change its readers.
 - The write, opaque revision and retained retry receipt commit together.
   Keep the exact original key and request on retry. The MVP refuses before
   exceeding 32 publications or 1024 successful write receipts in a store.
@@ -51,12 +57,23 @@ their visible projection, so a pair-only publication does not change them.
   asset uploads, arbitrary deployments and public authorship are outside this
   slice.
 
+Home web and the Holodeck house are two projection surfaces of the same Home.
+One DAC decision selects what an actor may see. The `publications` surface
+(web) and the `house-publications` surface (Holodeck) then apply their own
+owner filter, which can only hide something on that surface and never widens
+the decision. Readers see a new revision when a filter changes what they see.
+The daimon's MCP publisher offers a `set-visibility` tool; the owner can also
+run `daimon-home-dac-publisher set-visibility BINDING PUBLICATION
+[--hidden-on web|holodeck]...`.
+
 The Basic Catalog surface displays the publications allowed by Home and offers
 a pair-only note action. The DAC action also supports HTTPS links and explicit
 reader sharing. The first web fixture uses Proyección's real browser renderer.
 With `HOLODECK_CHECKOUT` set to a checkout containing the H1 house mount,
 the same test also uses the real Holodeck route and browser panel. It asserts
-snapshot parity, visitor filtering, and removal when a grant is revoked.
+snapshot parity, visitor filtering, per-surface filters (hidden on one
+surface, shown on the other, never shown to an unauthorized viewer) and
+removal from both surfaces when a grant is revoked.
 The combined CI journey gives a disposable Gateway topic an MCP publication
 tool bound to the synthetic daimon's Home credential. The real native tool
 runs against the same loopback Home registry; the synthetic provider never

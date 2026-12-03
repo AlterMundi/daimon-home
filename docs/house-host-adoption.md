@@ -94,7 +94,7 @@ POST requires the selected browser Origin. Native callers keep their own
 bearer credentials.
 
 Configure one `houseHomeDac` installation in Holodeck, with `owner`,
-`homeRef`, `resource`, `surface: "publications"` and `base` (a private
+`homeRef`, `resource`, `surface: "house-publications"` and `base` (a private
 `http://127.0.0.1:PORT/` listener). Use the existing registered owner
 and Home references. Compare web and house from the same HTTPS session.
 The browser session must be valid on this origin. Cross-origin mounts and
@@ -106,6 +106,16 @@ dependencies there. Pass `--web-dir OUTPUT` to the Home receiver. Publish
 the receiver through an existing same-origin route with a trailing slash
 and strip that prefix on the upstream HTTP request. The HTML and script
 use the same session, Home reference and DAC actions as the house.
+
+## One check, two surfaces
+
+The web entrance mounts the `publications` surface and the house mounts
+`house-publications`. Both project the same Home after the same DAC
+decision. Each applies only its own owner filter (`hiddenOn` `web` or
+`holodeck`), which can hide an available publication on that surface and
+never shows anything Home withholds. Holodeck derives entry to the selected
+house from Home's decision; its room guest lists and house audience can only
+narrow it. Revoking a reader removes the publication from both surfaces.
 
 ## Real visitor acceptance
 

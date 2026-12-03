@@ -3,6 +3,9 @@ import re
 
 CATALOG = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json"
 SURFACE = "publications"
+# Each projection surface of the same Home and the owner filter key it applies.
+# Home's DAC decision selects what is available; a surface filter can only hide.
+SURFACES = {SURFACE: "web", "house-publications": "holodeck"}
 
 
 def literal(value):
@@ -10,7 +13,12 @@ def literal(value):
     return re.sub(r"([!#$%&()*+,./:;<=>?@\[\]\\^`_{|}~-])", r"\\\1", value)
 
 
-def project(snapshot, can_publish, *, legacy=()):
+def visible_on(entries, projection):
+    """Apply one surface's owner filter to entries Home already authorized."""
+    return [entry for entry in entries if projection not in entry.get("hiddenOn", ())]
+
+
+def project(snapshot, can_publish, *, legacy=(), projection="web"):
     components = [
         {"id": "root", "component": "Column", "children": ["heading"]},
         {"id": "heading", "component": "Text", "text": "Home"},
@@ -32,7 +40,7 @@ def project(snapshot, can_publish, *, legacy=()):
             {"id": "publishLabel", "component": "Text", "text": "Publish to the pair"},
         ])
         children.append("publish")
-    for entry in snapshot["data"]["publications"]:
+    for entry in visible_on(snapshot["data"]["publications"], projection):
         for field in ("title", "content"):
             key = "publication_" + entry["ref"] + "_" + field
             components.append({"id": key, "component": "Text", "text": literal(entry[field])})

@@ -22,6 +22,10 @@ def token_digest(value):
     return sha256(value.encode()).hexdigest()
 
 
+# Projection surfaces a publication can be hidden on (see surface.SURFACES).
+PROJECTIONS = frozenset({"web", "holodeck"})
+
+
 def require(condition):
     if not condition:
         raise Failure(400, "invalid")
@@ -51,6 +55,9 @@ class Registry:
             db.execute("CREATE TABLE IF NOT EXISTS home (id INTEGER PRIMARY KEY CHECK (id=1), ref TEXT, revision TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS publications (ref TEXT PRIMARY KEY, selected TEXT, grants TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS editions (ref TEXT PRIMARY KEY, publication TEXT, author TEXT, body TEXT, grants TEXT)")
+            # Owner-selected surface filters. A separate table keeps earlier
+            # writers' publication rows valid; absence means visible everywhere.
+            db.execute("CREATE TABLE IF NOT EXISTS surface_filters (publication TEXT PRIMARY KEY, hidden_on TEXT NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS receipts (actor TEXT, action TEXT, key TEXT, body TEXT, result TEXT, PRIMARY KEY(actor, action, key))")
             db.execute("INSERT OR IGNORE INTO home VALUES(1, ?, ?)", (self.home, uuid4().hex))
             require(db.execute("SELECT ref FROM home").fetchone()[0] == self.home)
@@ -118,8 +125,9 @@ class Registry:
 
     def entries(self, db, actor):
         rows = db.execute(
-            "SELECT p.ref, p.selected, p.grants, e.grants AS edition_grants, e.body, e.author FROM publications p "
-            "JOIN editions e ON p.selected=e.ref ORDER BY p.rowid"
+            "SELECT p.ref, p.selected, p.grants, e.grants AS edition_grants, e.body, e.author, f.hidden_on "
+            "FROM publications p JOIN editions e ON p.selected=e.ref "
+            "LEFT JOIN surface_filters f ON f.publication=p.ref ORDER BY p.rowid"
         )
         result = []
         for row in rows:
@@ -129,7 +137,9 @@ class Registry:
                 self.allowed(actor, json.loads(row["edition_grants"]))
             except Failure:
                 continue
-            result.append(dict(ref=row["ref"], edition=row["selected"], author=row["author"], **json.loads(row["body"])))
+            # The surface filter is applied only after Home's access decision above.
+            result.append(dict(ref=row["ref"], edition=row["selected"], author=row["author"],
+                               hiddenOn=json.loads(row["hidden_on"] or "[]"), **json.loads(row["body"])))
         return result
 
     def snapshot(self, db, actor):
@@ -159,6 +169,20 @@ class Registry:
         require(len(set(value)) == len(value) and set(value) <= self.readers)
         return sorted(value)
 
+    @staticmethod
+    def surface_filter(value):
+        require(isinstance(value, list) and all(isinstance(x, str) for x in value))
+        require(len(set(value)) == len(value) and set(value) <= PROJECTIONS)
+        return sorted(value)
+
+    @staticmethod
+    def set_filter(db, publication, hidden_on):
+        if hidden_on:
+            db.execute("INSERT INTO surface_filters VALUES(?, ?) ON CONFLICT(publication) "
+                       "DO UPDATE SET hidden_on=excluded.hidden_on", (publication, encoded(hidden_on)))
+        else:
+            db.execute("DELETE FROM surface_filters WHERE publication=?", (publication,))
+
     def apply(self, actor, action, command):
         self.allowed(actor, write=True)
         require(isinstance(command, dict) and set(command) == {"target", "expectedRevision", "idempotencyKey", "args"})
@@ -182,6 +206,12 @@ class Registry:
                 raise Failure(409, "capacity")
             if action == "home.publish":
                 result = self.publish(db, actor, args)
+            elif action == "home.set-visibility":
+                require(set(args) == {"publication", "hiddenOn"} and isinstance(args["publication"], str))
+                hidden_on = self.surface_filter(args["hiddenOn"])
+                require(db.execute("SELECT 1 FROM publications WHERE ref=?", (args["publication"],)).fetchone())
+                self.set_filter(db, args["publication"], hidden_on)
+                result = {"ref": args["publication"], "hiddenOn": hidden_on}
             else:
                 require(action == "home.set-readers" and set(args) == {"publication", "readers"})
                 require(isinstance(args["publication"], str))
@@ -198,7 +228,7 @@ class Registry:
 
     def publish(self, db, actor, args):
         fields = {"title", "kind", "content"}
-        require(fields <= set(args) <= fields | {"publication", "readers"})
+        require(fields <= set(args) <= fields | {"publication", "readers", "hiddenOn"})
         content, kind, title = (args[k] for k in ("content", "kind", "title"))
         require(isinstance(title, str) and 0 < len(title.strip()) <= 120 and len(title) <= 120)
         require(isinstance(content, str) and 0 < len(content.strip()) <= 4096 and len(content) <= 4096)
@@ -213,17 +243,20 @@ class Registry:
                 raise Failure(400, "invalid") from error
         ref, edition = args.get("publication"), uuid4().hex
         if "publication" in args:
-            require(isinstance(ref, str) and "readers" not in args)
+            # The next edition keeps the publication's readers and surface filter.
+            require(isinstance(ref, str) and "readers" not in args and "hiddenOn" not in args)
             previous = db.execute("SELECT grants FROM publications WHERE ref=?", (ref,)).fetchone()
             require(previous is not None)
             grants = previous["grants"]
             db.execute("UPDATE publications SET selected=? WHERE ref=?", (edition, ref))
         else:
             require("readers" in args)
+            hidden_on = self.surface_filter(args.get("hiddenOn", []))
             if db.execute("SELECT COUNT(*) FROM publications").fetchone()[0] >= 32:
                 raise Failure(409, "capacity")
             ref, grants = uuid4().hex, encoded(self.grant_list(args["readers"]))
             db.execute("INSERT INTO publications VALUES(?, ?, ?)", (ref, edition, grants))
+            self.set_filter(db, ref, hidden_on)
         db.execute("INSERT INTO editions VALUES(?, ?, ?, ?, ?)",
                    (edition, ref, actor[0], encoded({k: args[k] for k in fields}), grants))
         return {"ref": ref, "edition": edition}

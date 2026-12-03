@@ -17,7 +17,9 @@ const {createServer: createVite} = await import(pathToFileURL(require.resolve('v
 const scratch = await mkdtemp(join(tmpdir(), 'home-web-test-'));
 const tokens = Object.fromEntries(['human', 'daimon', 'reader', 'other'].map(role =>
   [role, randomBytes(32).toString('base64url')]));
-const authorization = who => ({Authorization: 'Bearer ' + tokens[who]});
+// The stranger has no Home identity at all.
+const authorization = who => tokens[who] ? {Authorization: 'Bearer ' + tokens[who]} : {};
+const FILTERED = 'Surface filtered';
 const config = {home: 'pair-home', actors: Object.fromEntries(Object.entries(tokens).map(([name, token]) =>
   [name === 'daimon' ? fixtureBeing : name, {role: name === 'other' ? 'reader' : name,
     sha256: createHash('sha256').update(token).digest('hex')}]))};
@@ -58,7 +60,7 @@ try {
     const mounted = await house.surface(who);
     const query = new URLSearchParams({ref: 'pair-home',
       catalog: 'https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json'});
-    const direct = await (await getDac(who, 'surfaces/publications?' + query)).json();
+    const direct = await (await getDac(who, 'surfaces/house-publications?' + query)).json();
     const {mount, ...surface} = mounted;
     assert(mount);
     assert.deepEqual(surface, direct);
@@ -153,8 +155,10 @@ try {
   }
   const receipt = process.env.GATEWAY_CHECKOUT
     ? await publishFromGateway()
-    : await action('home.publish', 'from-daimon', {title: 'Synthetic publication',
-      kind: 'note', content: 'The same publication', readers: ['reader']});
+    : {...await action('home.publish', 'from-daimon', {title: 'Synthetic publication',
+      kind: 'note', content: 'The same publication', readers: ['reader']}),
+    filtered: (await action('home.publish', 'filtered-from-daimon', {title: FILTERED, kind: 'note',
+      content: 'Hidden in the house', readers: ['reader'], hiddenOn: ['holodeck']})).result};
   const exactPublication = await getDac('human', 'resources/' + encodeURIComponent(receipt.result.ref));
   assert.equal(exactPublication.status, 200);
   assert.equal((await exactPublication.json()).data.author, fixtureBeing);
@@ -172,21 +176,68 @@ try {
     assert.match(JSON.stringify(await compareHouse('reader')), /Synthetic publication/);
     assert.doesNotMatch(JSON.stringify(await compareHouse('other')), /Synthetic publication/);
   }
+  // Home's DAC decides availability; each surface's owner filter only hides.
+  const surfaceQuery = surface => 'surfaces/' + surface + '?' + new URLSearchParams({ref: 'pair-home',
+    catalog: 'https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json'});
+  async function neverWidens() {
+    assert.equal(await other.getByText(FILTERED, {exact: true}).count(), 0);
+    for (const surface of ['publications', 'house-publications']) {
+      assert.doesNotMatch(JSON.stringify(await (await getDac('other', surfaceQuery(surface))).json()), /Surface filtered/);
+      const stranger = await getDac('stranger', surfaceQuery(surface));
+      assert.equal(stranger.status, 401);
+      assert.doesNotMatch(await stranger.text(), /Surface filtered|Synthetic publication/);
+    }
+    if (!house) return;
+    assert.equal(await houseOther.getByText(FILTERED, {exact: true}).count(), 0);
+    assert.doesNotMatch(JSON.stringify(await compareHouse('other')), /Surface filtered/);
+    const stranger = await house.attempt('stranger');
+    assert.notEqual(stranger.status, 200);
+    assert.doesNotMatch(stranger.text, /Surface filtered|Synthetic publication/);
+  }
+  const filteredRef = receipt.filtered.ref;
+  const filteredState = await (await getDac('human', 'resources/pair-home')).json();
+  assert.deepEqual(filteredState.data.publications.find(entry => entry.ref === filteredRef).hiddenOn, ['holodeck']);
+  await reader.getByText(FILTERED, {exact: true}).waitFor({timeout: 8000});
+  if (house) {
+    assert.doesNotMatch(JSON.stringify(await compareHouse('reader')), /Surface filtered/);
+    assert.equal(await houseReader.getByText(FILTERED, {exact: true}).count(), 0);
+  }
+  await neverWidens();
+  await action('home.set-visibility', 'hide-on-web', {publication: filteredRef, hiddenOn: ['web']});
+  await reader.getByText(FILTERED, {exact: true}).waitFor({state: 'hidden', timeout: 8000});
+  assert.equal(await reader.getByText('Synthetic publication', {exact: true}).count(), 1);
+  if (house) {
+    await houseReader.getByText(FILTERED, {exact: true}).waitFor({timeout: 8000});
+    assert.match(JSON.stringify(await compareHouse('reader')), /Surface filtered/);
+  }
+  await neverWidens();
+  await action('home.set-visibility', 'show-everywhere', {publication: filteredRef, hiddenOn: []});
+  await reader.getByText(FILTERED, {exact: true}).waitFor({timeout: 8000});
+  if (house) await houseReader.getByText(FILTERED, {exact: true}).waitFor({timeout: 8000});
+  await neverWidens();
+  // The pair's own view has presented the latest revision before it writes.
+  await writer.getByText(FILTERED, {exact: true}).waitFor({timeout: 8000});
   await writer.getByRole('textbox', {name: 'Title'}).fill('From the web');
   await writer.getByRole('textbox', {name: 'Note'}).fill('Written by the human');
   await writer.getByRole('button', {name: 'Publish to the pair'}).click();
   await writer.getByText('From the web', {exact: true}).waitFor({timeout: 8000});
   assert.equal(await reader.getByText('From the web', {exact: true}).count(), 0);
   await action('home.set-readers', 'remove-reader', {publication: receipt.result.ref, readers: []});
+  await action('home.set-readers', 'remove-filtered-reader', {publication: filteredRef, readers: []});
   await reader.getByText('Synthetic publication', {exact: true}).waitFor({state: 'hidden', timeout: 8000});
+  await reader.getByText(FILTERED, {exact: true}).waitFor({state: 'hidden', timeout: 8000});
   assert.equal(await writer.getByText('Synthetic publication', {exact: true}).count(), 1);
   if (house) {
     await houseReader.getByText('Synthetic publication', {exact: true}).waitFor({state: 'hidden', timeout: 8000});
-    assert.doesNotMatch(JSON.stringify(await compareHouse('reader')), /Synthetic publication/);
+    await houseReader.getByText(FILTERED, {exact: true}).waitFor({state: 'hidden', timeout: 8000});
+    assert.doesNotMatch(JSON.stringify(await compareHouse('reader')), /Synthetic publication|Surface filtered/);
   }
   assert.equal(await writer.locator('body').getAttribute('data-error'), null);
   console.log('Real Proyección browser: own DAC write, reader visibility, and revocation passed.');
+  console.log('Surface filters: hidden on one surface only, never widened, revoked from both.');
   if (house) console.log('Holodeck house mount and web use the same authorized A2UI snapshot.');
+  if (house) console.log('Holodeck entry for a listed guest without a Home identity: ' +
+    (house.entered.stranger ? 'admitted by this release (publications still refused)' : 'refused'));
 } finally {
   await browser?.close();
   await house?.close();
