@@ -1,0 +1,82 @@
+name: Refresh e2e pins
+# Weekly, compare the journey's pins with the current default-branch heads.
+# On drift, run the same journey against the new heads and propose the bump
+# in a pull request whose commit status carries the journey's result.
+on:
+  schedule:
+    - cron: "23 6 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: refresh-e2e-pins
+  cancel-in-progress: false
+jobs:
+  heads:
+    runs-on: ubuntu-24.04
+    outputs:
+      drift: ${{ steps.heads.outputs.drift }}
+      changes: ${{ steps.heads.outputs.changes }}
+      proyeccion: ${{ steps.heads.outputs.proyeccion }}
+      holodeck: ${{ steps.heads.outputs.holodeck }}
+      gateway: ${{ steps.heads.outputs.gateway }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: heads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/e2e_pins.py heads | tee -a "$GITHUB_OUTPUT"
+  e2e:
+    needs: heads
+    if: needs.heads.outputs.drift == 'true'
+    uses: ./.github/workflows/check.yml
+    with:
+      proyeccion_ref: ${{ needs.heads.outputs.proyeccion }}
+      holodeck_ref: ${{ needs.heads.outputs.holodeck }}
+      gateway_ref: ${{ needs.heads.outputs.gateway }}
+  propose:
+    needs: [heads, e2e]
+    if: always() && needs.heads.outputs.drift == 'true' && (needs.e2e.result == 'success' || needs.e2e.result == 'failure')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+      statuses: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BRANCH: automation/e2e-pins
+      E2E_RESULT: ${{ needs.e2e.result }}
+      CHANGES: ${{ needs.heads.outputs.changes }}
+      HEADS: '{"proyeccion": "${{ needs.heads.outputs.proyeccion }}", "holodeck": "${{ needs.heads.outputs.holodeck }}", "gateway": "${{ needs.heads.outputs.gateway }}"}'
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Commit the new heads on the automation branch
+        run: |
+          python3 .github/scripts/e2e_pins.py apply "$HEADS"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -C "$BRANCH"
+          git commit -am "Pin the e2e journey to the current default-branch heads" \
+            -m "Changed pins (old, new): $CHANGES" -m "Journey on these heads: $E2E_RESULT ($RUN_URL)"
+          git push --force origin "$BRANCH"
+          echo "SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+      - name: Open or update the pull request
+        run: |
+          body="$(printf 'The weekly refresh found drifted e2e pins.\n\nChanged pins (old, new): `%s`\n\nThe Gateway, Home web and Holodeck journey ran on these heads with result **%s**: %s\n\nPull requests opened by this workflow do not start other workflows; the commit status below carries this run. Re-run the check by pushing to the branch if needed.' "$CHANGES" "$E2E_RESULT" "$RUN_URL")"
+          number="$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number')"
+          if [ -n "$number" ]; then
+            gh pr edit "$number" --body "$body"
+          else
+            gh pr create --base "${{ github.event.repository.default_branch }}" --head "$BRANCH" \
+              --title "Pin the e2e journey to the current default-branch heads" --body "$body"
+          fi
+      - name: Report the journey on the proposed commit
+        run: |
+          state=failure
+          [ "$E2E_RESULT" = success ] && state=success
+          gh api "repos/${{ github.repository }}/statuses/$SHA" -f state="$state" \
+            -f context="Home DAC / journey on refreshed pins" -f target_url="$RUN_URL" \
+            -f description="Gateway, Home web and Holodeck journey: $E2E_RESULT"
