@@ -64,6 +64,10 @@ contacts OpenAI. The browser verifies the retained author, reader visibility
 and revocation on both mounts. Set `GATEWAY_CHECKOUT`, `GATEWAY_BINARY` and
 `CODEX_BINARY` to run this path locally. With those variables absent the
 browser test retains its direct HTTP baseline.
+The CI journey pins Proyección, Holodeck and Gateway to commits on their
+default branches. A weekly workflow (also runnable by hand) compares those
+pins with the current heads; on drift it runs the same journey on the new
+heads and opens or updates one pull request with the bump and its result.
 For the Clúster worker see the [onboarding adapter](docs/cluster-onboarding.md).
 See the [hosted Holodeck contract](docs/house-host-adoption.md) and
 [pair migration design](docs/pair-migration.md) for staged adoption.

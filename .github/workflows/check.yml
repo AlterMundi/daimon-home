@@ -1,5 +1,19 @@
 name: Home DAC
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+  # The scheduled pin refresh runs this same journey against new heads.
+  workflow_call:
+    inputs:
+      proyeccion_ref:
+        type: string
+        default: ""
+      holodeck_ref:
+        type: string
+        default: ""
+      gateway_ref:
+        type: string
+        default: ""
 permissions:
   contents: read
 jobs:
@@ -8,9 +22,10 @@ jobs:
     env:
       # The journey qualifies what the owning repositories have merged.
       # Each pin must be on that repository's default branch (checked below).
-      PROYECCION_REF: ac16e4f7df06ebbb183dc8f8e62fe1b5d56bedee
-      HOLODECK_REF: 4c1272c7fcd4c107f6a19658b77344acd454dcbd
-      GATEWAY_REF: ba946e8e93683c9c0bfaa6e432f3310de3a6cbfe
+      # The weekly refresh-e2e-pins workflow proposes newer heads.
+      PROYECCION_REF: ${{ inputs.proyeccion_ref || 'ac16e4f7df06ebbb183dc8f8e62fe1b5d56bedee' }}
+      HOLODECK_REF: ${{ inputs.holodeck_ref || '4c1272c7fcd4c107f6a19658b77344acd454dcbd' }}
+      GATEWAY_REF: ${{ inputs.gateway_ref || 'ba946e8e93683c9c0bfaa6e432f3310de3a6cbfe' }}
     steps:
       - name: Require every pinned projection and Gateway on its default branch
         env:
