@@ -10,12 +10,14 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from .legacy_catalog import LegacyCatalog
 from .registry import Failure, Registry, require
-from .surface import CATALOG, SURFACE, project
+from .surface import CATALOG, SURFACES, project
 from .shared_session import SharedSession
 
 SCHEMA = "https://json-schema.org/draft/2020-12/schema"
 TEXT = {"type": "string"}
 READERS = {"type": "array", "items": TEXT, "maxItems": 32, "uniqueItems": True}
+# Owner filters per projection surface. They only hide what Home already allows.
+HIDDEN_ON = {"type": "array", "items": {"enum": sorted(set(SURFACES.values()))}, "uniqueItems": True}
 NOTE = {
     "title": {"type": "string", "minLength": 1, "maxLength": 120, "pattern": r"\S"},
     "kind": {"enum": ["note", "link"]},
@@ -28,25 +30,27 @@ def object_schema(properties, required):
             "required": list(required), "additionalProperties": False}
 
 
-PUBLISH = object_schema({**NOTE, "publication": TEXT, "readers": READERS}, NOTE)
-PUBLISH["oneOf"] = [{"required": ["publication"]}, {"required": ["readers"]}]
+PUBLISH = object_schema({**NOTE, "publication": TEXT, "readers": READERS, "hiddenOn": HIDDEN_ON}, NOTE)
+PUBLISH["oneOf"] = [{"required": ["publication"], "not": {"required": ["hiddenOn"]}}, {"required": ["readers"]}]
 PUBLISH["if"] = {"properties": {"kind": {"const": "link"}}}
 PUBLISH["then"] = {"properties": {"content": {"pattern": "^https://"}}}
-EDITION = object_schema({**NOTE, "ref": TEXT, "edition": TEXT, "author": TEXT},
-                        (*NOTE, "ref", "edition", "author"))
+EDITION = object_schema({**NOTE, "ref": TEXT, "edition": TEXT, "author": TEXT, "hiddenOn": HIDDEN_ON},
+                        (*NOTE, "ref", "edition", "author", "hiddenOn"))
 SCHEMAS = {
     "/schemas/home": object_schema({"publications": {"type": "array", "items": EDITION}}, ("publications",)),
     "/schemas/publication": object_schema({**NOTE, "author": TEXT}, (*NOTE, "author")),
     "/schemas/publish": PUBLISH,
     "/schemas/readers": object_schema({"publication": TEXT, "readers": READERS}, ("publication", "readers")),
+    "/schemas/visibility": object_schema({"publication": TEXT, "hiddenOn": HIDDEN_ON}, ("publication", "hiddenOn")),
 }
-ACTIONS = {"home.publish": "publish", "home.set-readers": "readers"}
+ACTIONS = {"home.publish": "publish", "home.set-readers": "readers", "home.set-visibility": "visibility"}
 MANIFEST = {
     "dac": "0", "id": "home", "version": "0.1.0",
     "resources": [{"type": ref, "schema": "schemas/" + ref} for ref in ("home", "publication")],
     "actions": [{"name": name, "input": "schemas/" + schema, "requires": "write"}
                 for name, schema in ACTIONS.items()],
-    "projections": {"surface": [{"id": SURFACE, "catalogs": [CATALOG]}], "place": [], "text": True},
+    "projections": {"surface": [{"id": surface, "catalogs": [CATALOG]} for surface in SURFACES],
+                    "place": [], "text": True},
 }
 
 
@@ -167,14 +171,16 @@ def serve(registry, address=("127.0.0.1", 0), *, shared_session=None, web=None, 
                     ref = query.get("ref", [""])[0]
                     if path == "/events":
                         return self.events(actor, ref)
-                    if path == "/surfaces/" + SURFACE:
+                    surface = path[len("/surfaces/"):] if path.startswith("/surfaces/") else None
+                    if surface in SURFACES:
                         snapshot = registry.read(actor, ref)
                         if snapshot["type"] != "home":
                             raise Failure(404, "invalid")
                         if query.get("catalog") != [CATALOG]:
                             raise Failure(406, "invalid")
                         return self.send(200, {"ref": ref, "revision": snapshot["revision"],
-                                               "messages": project(snapshot, actor[1] != "reader", legacy=self.legacy())})
+                                               "messages": project(snapshot, actor[1] != "reader", legacy=self.legacy(),
+                                                                   projection=SURFACES[surface])})
                 if self.command == "POST" and path.startswith("/actions/"):
                     name = unquote(path[len("/actions/"):])
                     if name not in ACTIONS:

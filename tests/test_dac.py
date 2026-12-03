@@ -141,6 +141,51 @@ class HomeHTTPTest(unittest.TestCase):
         self.assertEqual(len(restored.read(ada, self.config["home"])["data"]["publications"]), 2)
         self.assertEqual(len(restored.read(("Guest", "reader"), self.config["home"])["data"]["publications"]), 2)
 
+    def test_surface_filters_only_hide_what_home_allows(self):
+        web, house = self.surface, self.surface.replace("/publications?", "/house-publications?")
+        surfaces = [item["id"] for item in self.call("/daimon-app.json")["projections"]["surface"]]
+        self.assertEqual(surfaces, ["publications", "house-publications"])
+        shown = lambda path, who: json.dumps(self.call(path, who))
+        note = {"title": "Surface note", "kind": "note", "content": "Filtered by surface", "readers": ["Guest"]}
+        created = self.command("Muse", "filtered", {**note, "hiddenOn": ["holodeck"]})["result"]
+        self.assertIn("Filtered by surface", shown(web, "Guest"))
+        self.assertNotIn("Filtered by surface", shown(house, "Guest"))
+        self.assertNotIn("Filtered by surface", shown(house, "Muse"))
+        # A filter never widens Home's decision on any surface.
+        for path in (web, house):
+            self.assertNotIn("Filtered by surface", shown(path, "Neighbor"))
+        before = self.call(self.home, "Guest")["revision"]
+        neighbor = self.call(self.home, "Neighbor")["revision"]
+        visibility = "home.set-visibility"
+        self.command("Ada", "swap", {"publication": created["ref"], "hiddenOn": ["web"]}, action=visibility)
+        self.assertNotEqual(self.call(self.home, "Guest")["revision"], before)
+        self.assertEqual(self.call(self.home, "Neighbor")["revision"], neighbor)
+        self.assertNotIn("Filtered by surface", shown(web, "Guest"))
+        self.assertIn("Filtered by surface", shown(house, "Guest"))
+        self.command("Ada", "both", {"publication": created["ref"], "hiddenOn": []}, action=visibility)
+        for path in (web, house):
+            self.assertIn("Filtered by surface", shown(path, "Guest"))
+            self.assertNotIn("Filtered by surface", shown(path, "Neighbor"))
+        self.command("Guest", "reader-filter", {"publication": created["ref"], "hiddenOn": ["web"]},
+                     action=visibility, status=403)
+        for wrong in (["house"], ["web", "web"], "web"):
+            self.command("Ada", "wrong-" + str(wrong), {"publication": created["ref"], "hiddenOn": wrong},
+                         action=visibility, status=400)
+        self.command("Ada", "missing", {"publication": "missing", "hiddenOn": []}, action=visibility, status=400)
+        self.command("Ada", "edition-filter", {"publication": created["ref"], "title": "Next", "kind": "note",
+                                               "content": "Next", "hiddenOn": []}, status=400)
+        self.command("Ada", "hide-again", {"publication": created["ref"], "hiddenOn": ["holodeck"]}, action=visibility)
+        revised = self.command("Ada", "next", {"publication": created["ref"], "title": "Next edition", "kind": "note",
+                                              "content": "Still filtered"})
+        self.assertEqual(revised["result"]["ref"], created["ref"])
+        self.assertIn("Still filtered", shown(web, "Guest"))
+        self.assertNotIn("Still filtered", shown(house, "Guest"))
+        self.command("Ada", "revoke-filtered", {"publication": created["ref"], "readers": []},
+                     action="home.set-readers")
+        for path in (web, house):
+            self.assertNotIn("Still filtered", shown(path, "Guest"))
+        self.assertIn("Still filtered", shown(web, "Ada"))
+
     def test_invalid_link_and_preserved_private_revision(self):
         initial = self.call(self.home, "Guest")
         self.command("Ada", "wrong", {"title": "Wrong", "kind": "link", "content": "javascript:alert(1)",

@@ -99,7 +99,7 @@ class OnboardingTest(unittest.TestCase):
             self.assertEqual(verified["state"], "verified")
             self.assertEqual(verified["identity_sha256"], self.spec["identity_sha256"])
             self.assertIn("unbound_credential_denied", verified["observed"])
-            self.assertEqual([tool["name"] for tool in self.mcp(binding, "tools/list")["tools"]], ["read", "publish"])
+            self.assertEqual([tool["name"] for tool in self.mcp(binding, "tools/list")["tools"]], ["read", "publish", "set-visibility"])
             current = self.mcp(binding, "tools/call", {"name": "read"})
             revision = json.loads(current["content"][0]["text"])["revision"]
             command = {"name": "publish", "arguments": {
@@ -111,6 +111,16 @@ class OnboardingTest(unittest.TestCase):
             edition = json.loads(result["content"][0]["text"])["result"]["edition"]
             saved = http(self.base, "/resources/" + edition, self.secret["human"])
             self.assertEqual(saved["data"]["author"], self.spec["being_ref"])
+            publication = json.loads(result["content"][0]["text"])["result"]["ref"]
+            current = json.loads(self.mcp(binding, "tools/call", {"name": "read"})["content"][0]["text"])
+            hide = {"name": "set-visibility", "arguments": {
+                "expectedRevision": current["revision"], "idempotencyKey": "hide-in-house",
+                "args": {"publication": publication, "hiddenOn": ["holodeck"]},
+            }}
+            hidden = json.loads(self.mcp(binding, "tools/call", hide)["content"][0]["text"])
+            self.assertEqual(hidden["result"], {"ref": publication, "hiddenOn": ["holodeck"]})
+            current = json.loads(self.mcp(binding, "tools/call", {"name": "read"})["content"][0]["text"])
+            self.assertEqual([entry["hiddenOn"] for entry in current["data"]["publications"]], [["holodeck"]])
             self.assertEqual(ready, self.stage("prepare"))
             self.assertEqual(verified, self.stage("verify"))
 
