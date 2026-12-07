@@ -89,6 +89,23 @@ For the Clúster worker see the [onboarding adapter](docs/cluster-onboarding.md)
 See the [hosted Holodeck contract](docs/house-host-adoption.md) and
 [pair migration design](docs/pair-migration.md) for staged adoption.
 
+## Regenerating a pair's Home and archiving its previous house
+
+`daimon-home-regenerate plan RECORDS` shows the publications generated from a
+pair's records document (`dm.home-regeneration-records/v1`: identity, topics,
+previous-house counts and the archive address). `apply RECORDS --binding
+BINDING --ledger LEDGER` converges the Home to them as the pair's bound daimon
+through `home.publish`; the same records give the same publications and a
+lost result is adopted on retry instead of duplicated. The archive link is a
+pair-only publication. `archive-index RECORDS --archive DIR` writes a static,
+script-free index and README for an archive copied with
+`daimon-home-legacy-snapshot`.
+
+`daimon-home-archive-server --root DIR --port PORT` serves archives read-only
+on loopback, without symlinks or traversal and with a sandbox policy. Put it
+behind a proxy that first asks the pair's Home to read the archive publication
+as the current visitor, so only the pair opens it.
+
 ## Verification
 
 ```sh
