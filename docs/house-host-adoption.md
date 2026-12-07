@@ -97,8 +97,18 @@ Configure one `houseHomeDac` installation in Holodeck, with `owner`,
 `homeRef`, `resource`, `surface: "house-publications"` and `base` (a private
 `http://127.0.0.1:PORT/` listener). Use the existing registered owner
 and Home references. Compare web and house from the same HTTPS session.
-The browser session must be valid on this origin. Cross-origin mounts and
-native visitors still need a separate receiver qualification.
+The browser session must be valid on this origin. Native visitors still need
+a separate receiver qualification.
+
+A house hosted on another origin (one Holodeck showing several pairs' houses)
+forwards its own origin's session and names that origin in the
+`X-Home-Projection-Origin` header. The receiver accepts it only when started
+with `--projection-origin HTTPS_ORIGIN` for that origin (repeatable). The same
+shared authority then revalidates the session for the named origin on every
+request, so the one permission check is unchanged: the registry decides the
+role, verified visitors stay readers and POST requires that origin. An origin
+not selected at startup is refused. The previous Home catalog is projected
+only on the Home's own origin.
 
 Build the web renderer from the selected Proyección source with
 `python web/build.py PROYECCION OUTPUT` after installing the pinned Node

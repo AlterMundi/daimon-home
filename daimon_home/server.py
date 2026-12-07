@@ -13,6 +13,11 @@ from .registry import Failure, Registry, require
 from .surface import CATALOG, SURFACES, project
 from .shared_session import SharedSession
 
+# A trusted host on another dmn origin (Holodeck) names the origin whose browser
+# session it forwards. Only origins selected at startup are accepted, and the same
+# shared authority revalidates the session for that origin on every request.
+PROJECTION_HEADER = "X-Home-Projection-Origin"
+
 SCHEMA = "https://json-schema.org/draft/2020-12/schema"
 TEXT = {"type": "string"}
 READERS = {"type": "array", "items": TEXT, "maxItems": 32, "uniqueItems": True}
@@ -54,8 +59,10 @@ MANIFEST = {
 }
 
 
-def serve(registry, address=("127.0.0.1", 0), *, shared_session=None, web=None, legacy_catalog=None):
+def serve(registry, address=("127.0.0.1", 0), *, shared_session=None, web=None, legacy_catalog=None,
+          projections=None):
     streams = BoundedSemaphore(12)
+    projections = dict(projections or {})
 
     class HomeHandler(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -88,19 +95,32 @@ def serve(registry, address=("127.0.0.1", 0), *, shared_session=None, web=None, 
             self.end_headers()
             self.wfile.write(data)
 
+        def session(self):
+            """The browser authority for this request and whether it is a projection origin."""
+            requested = self.headers.get(PROJECTION_HEADER)
+            if requested is None or requested == shared_session.origin:
+                return shared_session, False
+            if requested in projections:
+                return projections[requested], True
+            raise Failure(403, "forbidden")
+
         def actor(self):
             authorization = self.headers.get("Authorization")
             if authorization is not None or shared_session is None:
                 return registry.actor(authorization)
-            if self.command == "POST" and self.headers.get("Origin") != shared_session.origin:
+            session, _ = self.session()
+            if self.command == "POST" and self.headers.get("Origin") != session.origin:
                 raise Failure(403, "forbidden")
-            ref = shared_session.actor(self.headers.get("Cookie"))
+            ref = session.actor(self.headers.get("Cookie"))
             return registry.browser_actor(
                 ref, verified_visitor=bool(legacy_catalog and legacy_catalog.follows_current)
             )
 
         def legacy(self):
             if not legacy_catalog or self.headers.get("Authorization") is not None:
+                return []
+            if self.session()[1]:
+                # The previous Home catalog belongs to this Home's own origin.
                 return []
             return legacy_catalog.visible(self.headers.get("Cookie"))
 
@@ -228,10 +248,17 @@ def main():
     publications.add_argument("--follow-home-catalog", action="store_true")
     parser.add_argument("--shared-origin")
     parser.add_argument("--shared-identity")
+    parser.add_argument("--projection-origin", action="append", default=[],
+                        help="another HTTPS origin whose browser session a trusted host may forward")
     args = parser.parse_args()
     if bool(args.shared_origin) != bool(args.shared_identity):
         parser.error("provide both shared session arguments")
     shared_session = SharedSession(args.shared_origin, args.shared_identity) if args.shared_origin else None
+    if args.projection_origin and not shared_session:
+        parser.error("a projection origin needs the existing shared browser authority")
+    if len(set(args.projection_origin)) != len(args.projection_origin) or args.shared_origin in args.projection_origin:
+        parser.error("select each projection origin once, apart from the Home origin")
+    projections = {origin: SharedSession(origin, args.shared_identity) for origin in args.projection_origin}
     project_catalog = args.legacy_snapshot is not None or args.follow_home_catalog
     if project_catalog and not shared_session:
         parser.error("the Home catalog needs the existing shared browser authority")
@@ -240,7 +267,7 @@ def main():
     web = load_web(args.web_dir) if args.web_dir else None
     legacy = LegacyCatalog(args.legacy_snapshot, registry.home, shared_session) if project_catalog else None
     with serve(registry, ("127.0.0.1", args.port), shared_session=shared_session, web=web,
-               legacy_catalog=legacy) as http:
+               legacy_catalog=legacy, projections=projections) as http:
         http.serve_forever()
 
 
