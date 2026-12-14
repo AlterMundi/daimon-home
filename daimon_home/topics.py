@@ -153,10 +153,31 @@ def topic_key(item):
     return f"{chat}-{thread}"
 
 
-def topic_title(item):
+# The pair's main conversation: the general thread every Gateway body opens first.
+MAIN_THREAD = 1
+MAIN_LABEL = "Conversación principal"
+
+
+def gateway_title(item):
+    """The name the Gateway records for a topic: its Telegram name, else its display name, else None."""
     name = ((item.get("telegram") or {}).get("name") or {}).get("value")
-    title = name if isinstance(name, str) and name.strip() else item.get("title_summary")
-    return clip(title, 120) if isinstance(title, str) and title.strip() else None
+    if isinstance(name, str) and name.strip():
+        return clip(name, 120)
+    summary = item.get("title_summary")
+    return clip(summary, 120) if isinstance(summary, str) and summary.strip() else None
+
+
+def topic_title(item):
+    """A topic's label. An untitled topic is still shown: the main conversation as such, any other by its thread.
+
+    The label is for people only; the topic is identified by its stable key."""
+    title = gateway_title(item)
+    if title:
+        return title
+    thread = (item.get("key") or {}).get("thread_id")
+    if type(thread) is not int or thread <= 0:
+        return None
+    return MAIN_LABEL if thread == MAIN_THREAD else f"Tema {thread}"
 
 
 def catalog(inventory, *, publications=None):
@@ -588,8 +609,12 @@ def main():
     else:
         inventory = control(args.control, "topics", "list", str(args.days))
     _, rows = catalog(inventory, publications=publications)
+    # Only a Gateway-recorded name selects an observer card; a fallback label could name another topic.
+    named = {topic_key(item) for item in inventory.get("items", []) if isinstance(item, dict) and gateway_title(item)}
     observers = {}
     for _, key, title in rows if args.action == "refresh" else []:
+        if key not in named:
+            continue
         try:
             observers[key] = control(args.control, "observer", "summary", "#" + title, timeout=20).get("text")
         except (RuntimeError, ValueError, subprocess.TimeoutExpired):

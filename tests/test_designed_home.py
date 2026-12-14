@@ -14,9 +14,8 @@ from urllib.request import Request, urlopen
 from daimon_home.registry import Registry, token_digest
 from daimon_home.server import TopicRecords, serve
 from daimon_home.surface import CATALOG, project, project_topic, relative
-from daimon_home.topics import (RECEIPT, active_topics, attribute, checkpoint_sections, describes_former_topic,
-                                observer_sections,
-                                scan_receipts)
+from daimon_home.topics import (MAIN_LABEL, RECEIPT, active_topics, attribute, checkpoint_sections,
+                                describes_former_topic, observer_sections, scan_receipts, topic_title)
 
 NOW = datetime(2026, 12, 14, 9, 0, tzinfo=timezone.utc)
 REF_A, REF_B, REF_OLD = "a" * 32, "b" * 32, "c" * 32
@@ -81,6 +80,49 @@ def ids(messages):
     found = {c["id"]: c for c in components}
     assert len(found) == len(components), "duplicate component ids"
     return found
+
+
+class UntitledTopicsTest(unittest.TestCase):
+    """An untitled Gateway topic is shown under a fallback label and keeps its stable key."""
+
+    @staticmethod
+    def item(thread, *, summary=None, name=None, last="2026-12-14T08:00:00+00:00"):
+        value = inventory_item(thread, summary, last)
+        if name:
+            value["telegram"] = {"name": {"value": name}}
+        return value
+
+    def test_labels(self):
+        self.assertEqual(topic_title(self.item(1)), MAIN_LABEL)
+        self.assertEqual(MAIN_LABEL, "Conversación principal")
+        # A name the Gateway records wins over the fallback, also for the main thread.
+        self.assertEqual(topic_title(self.item(1, summary="Charla")), "Charla")
+        self.assertEqual(topic_title(self.item(1, name="General")), "General")
+        self.assertEqual(topic_title(self.item(4, summary="Impresión 3D")), "Impresión 3D")
+        self.assertEqual(topic_title(self.item(4, summary="  ")), "Tema 4")
+        self.assertEqual(topic_title(self.item(4)), "Tema 4")
+        self.assertEqual(topic_title(self.item(9, name="Faro", summary="otra cosa")), "Faro")
+        # No stable key, no topic.
+        self.assertIsNone(topic_title(self.item(0)))
+        self.assertIsNone(topic_title(self.item(None)))
+
+    def test_untitled_topics_are_active_cards_with_their_key(self):
+        inventory = {"schema": "telecodex.topic-inventory/v1", "observed_at": "2026-12-14T08:59:00+00:00",
+                     "items": [self.item(1, last="2026-12-13T08:21:19+00:00"),
+                               self.item(4, last="2026-12-12T00:00:00+00:00"),
+                               self.item(3, summary="MikroTik", last="2026-11-22T15:00:56+00:00"),
+                               self.item(0, summary="sin hilo", last="2026-12-14T08:00:00+00:00")]}
+        value = active_topics(inventory)
+        self.assertEqual([(i["key"], i["title"]) for i in value["items"]],
+                         [("7-1", MAIN_LABEL), ("7-4", "Tema 4")])
+        self.assertEqual([(i["key"], i["title"]) for i in value["others"]], [("7-3", "MikroTik")])
+        found = ids(project({"ref": "home:x", "revision": 1, "data": {"publications": []}}, False,
+                            topics=value, now=NOW))
+        cards = found["topics_list"]["children"]
+        self.assertEqual(len(cards), 2)
+        detail = ids(project_topic({"ref": "home:x", "revision": 1, "data": {"publications": []}}, value, "7-1",
+                                   now=NOW))
+        self.assertIn("header", detail)
 
 
 class TopicRecordsTest(unittest.TestCase):
