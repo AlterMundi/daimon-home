@@ -36,11 +36,14 @@ def object_schema(properties, required):
             "required": list(required), "additionalProperties": False}
 
 
-PUBLISH = object_schema({**NOTE, "publication": TEXT, "readers": READERS, "hiddenOn": HIDDEN_ON}, NOTE)
+# Provenance: the stable key (`<chat>-<thread>`) of the Gateway topic an edition was published from.
+TOPIC_REF = {"type": "string", "pattern": "^-?[0-9]{1,20}-(?=[0-9]*[1-9])[0-9]{1,20}$"}
+PUBLISH = object_schema({**NOTE, "publication": TEXT, "readers": READERS, "hiddenOn": HIDDEN_ON, "topic": TOPIC_REF},
+                        NOTE)
 PUBLISH["oneOf"] = [{"required": ["publication"], "not": {"required": ["hiddenOn"]}}, {"required": ["readers"]}]
 PUBLISH["if"] = {"properties": {"kind": {"const": "link"}}}
 PUBLISH["then"] = {"properties": {"content": {"pattern": "^https://"}}}
-EDITION = object_schema({**NOTE, "ref": TEXT, "edition": TEXT, "author": TEXT, "hiddenOn": HIDDEN_ON},
+EDITION = object_schema({**NOTE, "ref": TEXT, "edition": TEXT, "author": TEXT, "hiddenOn": HIDDEN_ON, "topic": TOPIC_REF},
                         (*NOTE, "ref", "edition", "author", "hiddenOn"))
 SCHEMAS = {
     # favorites: the pair's favorite topics, present only in the pair's own snapshot.
@@ -48,7 +51,7 @@ SCHEMAS = {
                                     "favorites": {"type": "array", "items": object_schema(
                                         {"publication": TEXT, "actor": TEXT}, ("publication", "actor"))}},
                                    ("publications",)),
-    "/schemas/publication": object_schema({**NOTE, "author": TEXT}, (*NOTE, "author")),
+    "/schemas/publication": object_schema({**NOTE, "author": TEXT, "topic": TOPIC_REF}, (*NOTE, "author")),
     "/schemas/publish": PUBLISH,
     "/schemas/readers": object_schema({"publication": TEXT, "readers": READERS}, ("publication", "readers")),
     "/schemas/visibility": object_schema({"publication": TEXT, "hiddenOn": HIDDEN_ON}, ("publication", "hiddenOn")),

@@ -1,5 +1,6 @@
 """One pair's confirmed publication state and authorization."""
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from hashlib import sha256
 import json
 import re
@@ -25,6 +26,16 @@ def token_digest(value):
 
 # A Gateway topic reference: chat id and positive thread id.
 TOPIC = re.compile(r"-?[0-9]{1,20}-[0-9]{1,20}")
+
+
+def topic_ref(value):
+    """A stable Gateway topic key (`<chat>-<thread>`, thread > 0), or None.
+
+    Publications record the topic they were published from by this key, never by
+    the topic's label: labels are renamed, the key is not."""
+    if not isinstance(value, str) or not TOPIC.fullmatch(value):
+        return None
+    return value if int(value.rsplit("-", 1)[1]) > 0 else None
 # A publication a favorite can name: a Home publication or a Home catalog work.
 PUBLICATION = re.compile(r"[0-9a-f]{32}")
 
@@ -68,6 +79,11 @@ class Registry:
             # (a Home publication or a Home catalog work, by reference) it wants first.
             db.execute("CREATE TABLE IF NOT EXISTS favorites (actor TEXT NOT NULL, publication TEXT NOT NULL, "
                        "revision TEXT NOT NULL, PRIMARY KEY(actor, publication))")
+            # Provenance: the Gateway topic an edition was published from. Written
+            # once with its edition and never updated; a separate table keeps
+            # earlier writers' edition rows valid and ignores it on rollback.
+            db.execute("CREATE TABLE IF NOT EXISTS provenance (edition TEXT PRIMARY KEY, topic TEXT NOT NULL, "
+                       "recorded_at TEXT NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS receipts (actor TEXT, action TEXT, key TEXT, body TEXT, result TEXT, PRIMARY KEY(actor, action, key))")
             db.execute("INSERT OR IGNORE INTO home VALUES(1, ?, ?)", (self.home, uuid4().hex))
             require(db.execute("SELECT ref FROM home").fetchone()[0] == self.home)
@@ -135,9 +151,10 @@ class Registry:
 
     def entries(self, db, actor):
         rows = db.execute(
-            "SELECT p.ref, p.selected, p.grants, e.grants AS edition_grants, e.body, e.author, f.hidden_on "
-            "FROM publications p JOIN editions e ON p.selected=e.ref "
-            "LEFT JOIN surface_filters f ON f.publication=p.ref ORDER BY p.rowid"
+            "SELECT p.ref, p.selected, p.grants, e.grants AS edition_grants, e.body, e.author, f.hidden_on, "
+            "v.topic FROM publications p JOIN editions e ON p.selected=e.ref "
+            "LEFT JOIN surface_filters f ON f.publication=p.ref "
+            "LEFT JOIN provenance v ON v.edition=e.ref ORDER BY p.rowid"
         )
         result = []
         for row in rows:
@@ -148,8 +165,12 @@ class Registry:
             except Failure:
                 continue
             # The surface filter is applied only after Home's access decision above.
-            result.append(dict(ref=row["ref"], edition=row["selected"], author=row["author"],
-                               hiddenOn=json.loads(row["hidden_on"] or "[]"), **json.loads(row["body"])))
+            entry = dict(ref=row["ref"], edition=row["selected"], author=row["author"],
+                         hiddenOn=json.loads(row["hidden_on"] or "[]"), **json.loads(row["body"]))
+            if row["topic"] and actor[1] != "reader":
+                # Where the pair published from is the pair's own context, not a reader's.
+                entry["topic"] = row["topic"]
+            result.append(entry)
         return result
 
     def snapshot(self, db, actor):
@@ -170,15 +191,18 @@ class Registry:
             if ref == self.home:
                 return self.snapshot(db, actor)
             row = db.execute(
-                "SELECT e.*, p.grants AS current_grants FROM editions e JOIN publications p "
-                "ON e.publication=p.ref WHERE e.ref=? OR (p.ref=? AND e.ref=p.selected)", (ref, ref)
+                "SELECT e.*, p.grants AS current_grants, v.topic FROM editions e JOIN publications p "
+                "ON e.publication=p.ref LEFT JOIN provenance v ON v.edition=e.ref "
+                "WHERE e.ref=? OR (p.ref=? AND e.ref=p.selected)", (ref, ref)
             ).fetchone()
             if not row:
                 raise Failure(403 if actor[1] == "reader" else 404, "forbidden" if actor[1] == "reader" else "invalid")
             self.allowed(actor, json.loads(row["current_grants"]))
             self.allowed(actor, json.loads(row["grants"]))
-            return {"ref": ref, "type": "publication", "revision": row["ref"],
-                    "data": dict(**json.loads(row["body"]), author=row["author"])}
+            data = dict(**json.loads(row["body"]), author=row["author"])
+            if row["topic"] and actor[1] != "reader":
+                data["topic"] = row["topic"]
+            return {"ref": ref, "type": "publication", "revision": row["ref"], "data": data}
 
     def grant_list(self, value):
         require(isinstance(value, list) and len(value) <= 32 and all(isinstance(x, str) for x in value))
@@ -257,7 +281,11 @@ class Registry:
 
     def publish(self, db, actor, args):
         fields = {"title", "kind", "content"}
-        require(fields <= set(args) <= fields | {"publication", "readers", "hiddenOn"})
+        require(fields <= set(args) <= fields | {"publication", "readers", "hiddenOn", "topic"})
+        # Optional provenance: the stable key of the Gateway topic this edition
+        # was published from. Each edition records its own; none is inherited.
+        topic = args.get("topic")
+        require("topic" not in args or topic_ref(topic) is not None)
         content, kind, title = (args[k] for k in ("content", "kind", "title"))
         require(isinstance(title, str) and 0 < len(title.strip()) <= 120 and len(title) <= 120)
         require(isinstance(content, str) and 0 < len(content.strip()) <= 4096 and len(content) <= 4096)
@@ -288,4 +316,8 @@ class Registry:
             self.set_filter(db, ref, hidden_on)
         db.execute("INSERT INTO editions VALUES(?, ?, ?, ?, ?)",
                    (edition, ref, actor[0], encoded({k: args[k] for k in fields}), grants))
+        if topic is not None:
+            db.execute("INSERT INTO provenance VALUES(?, ?, ?)",
+                       (edition, topic, datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")))
+            return {"ref": ref, "edition": edition, "topic": topic}
         return {"ref": ref, "edition": edition}

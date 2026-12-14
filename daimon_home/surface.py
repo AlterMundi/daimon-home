@@ -437,8 +437,15 @@ def project_topic(snapshot, topics, key, *, now=None, origin="", viewer=None, co
     if publications:
         published.append(grid(b, "published_list", [publication_card(b, f"pub_{i}", p, now, origin, mine)
                                                     for i, p in enumerate(publications)], columns))
-        published.append(b.text("published_note", "Atribuidas por el recibo del publicador de Home en la "
-                                "conversación de este tema.", "caption"))
+        inferred = sum(1 for p in publications if p.get("provenance") != "exact")
+        if not inferred:
+            note = "Publicadas desde este tema."
+        elif inferred == len(publications):
+            note = "Atribuidas por el recibo del publicador de Home en la conversación de este tema."
+        else:
+            note = (f"Publicadas desde este tema; {inferred} anterior{'es' if inferred > 1 else ''} a ese registro, "
+                    "atribuida" + ("s" if inferred > 1 else "") + " por el recibo del publicador en su conversación.")
+        published.append(b.text("published_note", note, "caption"))
     else:
         published.append(b.text("published_empty", "No hay publicaciones atribuidas a este tema.", "caption"))
     children.append(b.column("published", published))

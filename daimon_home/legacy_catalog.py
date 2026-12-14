@@ -3,7 +3,7 @@ import json
 import re
 
 from .legacy_snapshot import bounded_read, verify_contents
-from .registry import Failure
+from .registry import Failure, topic_ref
 
 RESOURCE = re.compile(r"dm:resource:v1:([a-f0-9]{32})")
 REF = re.compile(r"[a-f0-9]{32}")
@@ -61,6 +61,9 @@ class LegacyCatalog:
                     entry["kind"] = item["kind"]
                 if isinstance(item.get("updated_at"), str) and len(item["updated_at"]) <= 40:
                     entry["updated_at"] = item["updated_at"]
+                # Provenance, when the catalog carries it: the topic it was published from.
+                if topic_ref(item.get("topic")):
+                    entry["topic"] = item["topic"]
                 work = item.get("url")
                 if isinstance(work, str) and IMAGE.fullmatch(work) and work.split("/")[2] == reference:
                     entry["image"] = work
