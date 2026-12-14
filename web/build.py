@@ -1,5 +1,6 @@
 """Bundle the small browser shell against the selected Proyección checkout."""
 import argparse
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -15,7 +16,9 @@ output.mkdir()
 subprocess.run([
     str(projection / "node_modules/.bin/esbuild"), str(source / "mount.js"),
     "--bundle", "--minify", "--format=esm",
-    f"--alias:proyeccion/dac-web={projection / 'src/dac-web.js'}",
+    # The flow host reuses Proyección's protocol session and browser catalog.
+    *(f"--alias:proyeccion/{name}={projection / 'src' / name}"
+      for name in ("protocol.js", "browser-catalog.js", "surface-validation.js")),
     f"--outfile={output / 'mount.js'}",
-], check=True)
+], check=True, env={**os.environ, "NODE_PATH": str(projection / "node_modules")})
 shutil.copyfile(source / "index.html", output / "index.html")

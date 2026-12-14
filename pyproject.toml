@@ -16,6 +16,7 @@ daimon-home-legacy-snapshot = "daimon_home.legacy_snapshot:main"
 daimon-home-dac-writer = "daimon_home.write_fence:main"
 daimon-home-regenerate = "daimon_home.regeneration:main"
 daimon-home-archive-server = "daimon_home.archive_server:main"
+daimon-home-topics = "daimon_home.topics:main"
 
 [tool.setuptools]
 packages = ["daimon_home"]

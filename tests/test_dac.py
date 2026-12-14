@@ -144,7 +144,7 @@ class HomeHTTPTest(unittest.TestCase):
     def test_surface_filters_only_hide_what_home_allows(self):
         web, house = self.surface, self.surface.replace("/publications?", "/house-publications?")
         surfaces = [item["id"] for item in self.call("/daimon-app.json")["projections"]["surface"]]
-        self.assertEqual(surfaces, ["publications", "house-publications"])
+        self.assertEqual(surfaces, ["publications", "house-publications", "topic"])
         shown = lambda path, who: json.dumps(self.call(path, who))
         note = {"title": "Surface note", "kind": "note", "content": "Filtered by surface", "readers": ["Guest"]}
         created = self.command("Muse", "filtered", {**note, "hiddenOn": ["holodeck"]})["result"]

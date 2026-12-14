@@ -217,9 +217,9 @@ try {
   await neverWidens();
   // The pair's own view has presented the latest revision before it writes.
   await writer.getByText(FILTERED, {exact: true}).waitFor({timeout: 8000});
-  await writer.getByRole('textbox', {name: 'Title'}).fill('From the web');
-  await writer.getByRole('textbox', {name: 'Note'}).fill('Written by the human');
-  await writer.getByRole('button', {name: 'Publish to the pair'}).click();
+  await writer.getByRole('textbox', {name: 'Título'}).fill('From the web');
+  await writer.getByRole('textbox', {name: 'Nota'}).fill('Written by the human');
+  await writer.getByRole('button', {name: 'Publicar para la pareja'}).click();
   await writer.getByText('From the web', {exact: true}).waitFor({timeout: 8000});
   assert.equal(await reader.getByText('From the web', {exact: true}).count(), 0);
   await action('home.set-readers', 'remove-reader', {publication: receipt.result.ref, readers: []});

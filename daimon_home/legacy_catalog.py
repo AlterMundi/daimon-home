@@ -8,6 +8,8 @@ from .registry import Failure
 RESOURCE = re.compile(r"dm:resource:v1:([a-f0-9]{32})")
 REF = re.compile(r"[a-f0-9]{32}")
 VERSION = re.compile(r"[a-f0-9]{64}")
+# A same-origin image work: the catalog's own /works/<ref>/current/<file> path.
+IMAGE = re.compile(r"/works/[a-f0-9]{32}/current/[A-Za-z0-9._-]+\.(?:png|jpe?g|webp|gif|avif)", re.I)
 
 
 class LegacyCatalog:
@@ -52,8 +54,17 @@ class LegacyCatalog:
                         or not isinstance(title, str) or not 1 <= len(title) <= 1024
                         or not isinstance(summary, str) or len(summary) > 8192):
                     raise Failure(503, "unavailable")
-                result.append({"ref": reference, "edition": edition, "title": title,
-                               "content": summary, "url": self.authority.origin + "/view/" + reference})
+                entry = {"ref": reference, "edition": edition, "title": title,
+                         "content": summary, "url": self.authority.origin + "/view/" + reference}
+                # Presentation hints the catalog already carries; absent or unexpected values are omitted.
+                if item.get("kind") in ("artifact", "link"):
+                    entry["kind"] = item["kind"]
+                if isinstance(item.get("updated_at"), str) and len(item["updated_at"]) <= 40:
+                    entry["updated_at"] = item["updated_at"]
+                work = item.get("url")
+                if isinstance(work, str) and IMAGE.fullmatch(work) and work.split("/")[2] == reference:
+                    entry["image"] = work
+                result.append(entry)
             else:
                 record = self.records.get(reference)
                 if record and record["edition"] == item.get("version_ref"):

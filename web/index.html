@@ -1,14 +1,93 @@
 <!doctype html>
 <html lang="es">
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Home · Publicaciones</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<title>Home</title>
 <style>
-  html, body, main { margin: 0; width: 100%; height: 100%; }
-  body { font: 16px system-ui, sans-serif; }
-  [role=status] { position: absolute; inset: 1rem auto auto 1rem; z-index: 1; }
+  /* Legible fallback before (or without) the Home's selected appearance. */
+  :root {
+    --dm-background: #0f1218; --dm-surface: #171c25; --dm-text: #f2efe8; --dm-accent: #8fd3ea;
+    --dm-body-font: system-ui, sans-serif; --dm-heading-font: system-ui, sans-serif;
+    --dm-radius: 12px; --dm-gap: 24px; color-scheme: dark;
+  }
 </style>
-<main aria-label="Publicaciones"></main>
+<!-- The Home's selected appearance (Homemaker), same origin; home-style.js keeps it current. -->
+<link rel="stylesheet" data-home-style href="/style.css?surface=home">
+<style>
+  :root {
+    --muted: color-mix(in srgb, var(--dm-text) 70%, var(--dm-background));
+    --line: color-mix(in srgb, var(--dm-text) 16%, transparent);
+    /* Map every Basic Catalog role onto the selected appearance. */
+    --a2ui-color-background: var(--dm-background);
+    --a2ui-color-on-background: var(--dm-text);
+    --a2ui-color-surface: var(--dm-surface);
+    --a2ui-color-on-surface: var(--dm-text);
+    --a2ui-text-color-text: var(--dm-text);
+    --a2ui-text-caption-color: var(--muted);
+    --a2ui-color-primary: var(--dm-accent);
+    --a2ui-color-primary-hover: color-mix(in srgb, var(--dm-accent) 82%, var(--dm-text));
+    --a2ui-color-on-primary: var(--dm-background);
+    --a2ui-color-secondary: color-mix(in srgb, var(--dm-surface) 70%, var(--dm-text));
+    --a2ui-color-secondary-hover: color-mix(in srgb, var(--dm-text) 8%, transparent);
+    --a2ui-color-on-secondary: var(--dm-text);
+    --a2ui-color-border: var(--line);
+    --a2ui-color-input: color-mix(in srgb, var(--dm-background) 70%, var(--dm-surface));
+    --a2ui-color-on-input: var(--dm-text);
+    --a2ui-border-radius: var(--dm-radius);
+    --a2ui-font-family-title: var(--dm-heading-font);
+    /* Compact rhythm on a 4/8 px scale. Touch targets reach 44 px through button
+       padding on transparent buttons, not through visual size; a small negative
+       vertical margin keeps their footprint tight. */
+    --a2ui-font-size-xs: 0.875rem;
+    --a2ui-font-size-s: 0.9375rem;
+    --a2ui-font-size-m: 1rem;
+    --a2ui-font-size-l: 1rem;
+    --a2ui-font-size-xl: 1.125rem;
+    --a2ui-font-size-2xl: 1.5rem;
+    --a2ui-line-height-body: 1.4;
+    --a2ui-line-height-headings: 1.2;
+    --a2ui-grid-base: 8px;
+    --a2ui-column-gap: 8px;
+    --a2ui-row-gap: 8px;
+    --a2ui-list-padding: 0;
+    --a2ui-list-gap: 8px;
+    --a2ui-card-margin: 0;
+    --a2ui-card-padding: 8px 12px;
+    --a2ui-card-border-radius: calc(var(--dm-radius) * 0.75);
+    --a2ui-card-background: var(--dm-surface);
+    --a2ui-card-border: 1px solid var(--line);
+    --a2ui-card-box-shadow: none;
+    --a2ui-button-margin: -6px 0;
+    --a2ui-button-padding: 12px 8px;
+    --a2ui-button-border-radius: 8px;
+    --a2ui-button-border: 0;
+    --a2ui-button-background: transparent;
+    --a2ui-button-font-weight: 600;
+    --a2ui-divider-spacing: 8px;
+    --a2ui-image-border-radius: 6px;
+    --a2ui-image-icon-size: 28px;
+    --a2ui-textfield-width: 100%;
+  }
+  html { background: var(--dm-background); }
+  body {
+    margin: 0; min-height: 100dvh; background: var(--dm-background); color: var(--dm-text);
+    font: 16px/1.55 var(--dm-body-font); -webkit-text-size-adjust: 100%;
+  }
+  /* Natural document flow: the page scrolls; no fixed-height root. */
+  main {
+    box-sizing: border-box; max-width: 44rem; margin: 0 auto;
+    padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
+             max(32px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  }
+  /* The client asks for 2 or 3 card columns at these widths (see mount.js). */
+  @media (min-width: 680px) { main { max-width: 56rem; padding-inline: 24px; } }
+  @media (min-width: 1024px) { main { max-width: 72rem; padding-top: 24px; } }
+  [role=status] { max-width: 44rem; margin: 16px auto; padding: 0 16px; color: var(--muted); }
+  :focus-visible { outline: 3px solid var(--dm-accent); outline-offset: 3px; }
+</style>
+<main aria-label="Home"></main>
 <p role="status">Abriendo Home…</p>
+<script src="/home-style.js" defer></script>
 <script type="module" src="./mount.js"></script>
 </html>

@@ -106,6 +106,30 @@ on loopback, without symlinks or traversal and with a sandbox policy. Put it
 behind a proxy that first asks the pair's Home to read the archive publication
 as the current visitor, so only the pair opens it.
 
+## The generated Home page: topics, publications and favorites
+
+The web entrance renders the Home's Basic Catalog surface in document flow (no
+3D viewport), so it scrolls on phones and in the Telegram WebView, and maps the
+Home's selected appearance (`/style.css`, kept current by `/home-style.js`) onto
+the catalog's CSS variables. Serve it on the Home's own origin.
+
+For the pair's own actors the page starts with **Favoritos** (publications each
+of them starred with `home.favorite`, newest first; absent when there are none),
+then **Temas activos**: the topics with conversation or publication activity in
+the last 14 days, most recent first, at most 12, each as a card with its purpose
+and what it published. A card opens the topic surface (`/surfaces/topic?topic=`):
+what the topic published (exact viewer links), where it stands (the Gateway's
+retained observer card, else real checkpoint sections) and a link to continue in
+DaimonApp's conversation view (`--continue-link`). Publications follow, grouped as the pair's notes, works and links.
+
+`daimon-home-topics refresh` writes the private topic records the server reads
+with `--topics`. It runs no model: it reads the Gateway's `topics list` and
+`observer summary` control commands, each topic's `CONTINUITY.md`, and
+attributes a publication to a topic only from the Home publisher's own
+`"status": "published"` receipt in a native transcript whose thread the Gateway
+records for that topic. Run it from a timer; `--generated-ledger` lets the page
+place the regenerated identity, topics and archive publications.
+
 ## Verification
 
 ```sh
