@@ -29,6 +29,7 @@ import json
 import os
 from pathlib import Path
 import re
+import unicodedata
 import shlex
 import subprocess
 from tempfile import NamedTemporaryFile
@@ -238,9 +239,31 @@ def attribute(receipts, threads, entries, *, pair_human=None, limit=PUBLICATIONS
     return by_topic
 
 
-def topic_record(row, observers, checkpoints, publications):
+def normal_name(name):
+    return "".join(ch for ch in unicodedata.normalize("NFKC", name).casefold() if ch.isalnum())
+
+
+def describes_former_topic(card, title, former):
+    """Whether an observer card describes the topic under a name it no longer has.
+
+    A topic's workspace folder keeps the name the topic had when the workspace was
+    made. When the topic was renamed since (and possibly repurposed), a retained card
+    whose interpretation names that former name and never the current one predates
+    the rename: it describes the earlier conversation, not this one."""
+    if not isinstance(card, str) or not former or normal_name(former) == normal_name(title):
+        return False
+    body = card.split("\n\n", 1)[-1]
+    body = re.sub(r"^Use /interaction .*$", "", body, flags=re.M)  # the Gateway's own hint names the current label
+    folded = normal_name(body)
+    return normal_name(former) in folded and normal_name(title) not in folded
+
+
+def topic_record(row, observers, checkpoints, publications, former=None):
     last, key, title = row
-    sections, card_at = observer_sections(observers.get(key))
+    card = observers.get(key)
+    if describes_former_topic(card, title, (former or {}).get(key)):
+        card = None
+    sections, card_at = observer_sections(card)
     source = "observer" if sections else None
     if not sections:
         sections = checkpoint_sections(checkpoints.get(key))
@@ -261,12 +284,13 @@ def topic_record(row, observers, checkpoints, publications):
 
 
 def active_topics(inventory, observers=None, checkpoints=None, *, days=DAYS, limit=LIMIT, continue_link=None,
-                  publications=None):
+                  publications=None, former=None):
     """Records for the Home's topic sections. A pure function of its arguments.
 
     `items` are the active topics shown as cards. A topic's latest publication
     counts as activity, so a topic that just published ranks with the most recent. `others` are every other open topic with the same
-    fields, so a favorite stays complete when it is no longer active.
+    fields, so a favorite stays complete when it is no longer active. `former` maps a
+    topic key to the name its workspace folder records (see describes_former_topic).
     """
     observers, checkpoints, publications = observers or {}, checkpoints or {}, publications or {}
     observed, rows = catalog(inventory, publications=publications)
@@ -275,9 +299,10 @@ def active_topics(inventory, observers=None, checkpoints=None, *, days=DAYS, lim
     keep = active[:limit]
     kept = {row[1] for row in keep}
     records = {"schema": SCHEMA, "observed_at": iso(observed), "window_days": days,
-               "items": [topic_record(row, observers, checkpoints, publications) for row in keep],
+               "items": [topic_record(row, observers, checkpoints, publications, former) for row in keep],
                "more": [title for _, key, title in active if key not in kept],
-               "others": [topic_record(row, observers, checkpoints, publications) for row in rows if row[1] not in kept]}
+               "others": [topic_record(row, observers, checkpoints, publications, former)
+                          for row in rows if row[1] not in kept]}
     if continue_link:
         records["continue_link"] = continue_link
     return records
@@ -316,6 +341,16 @@ def read_bounded(path, limit=65536):
             return stream.read(limit).decode("utf-8", "replace")
     except OSError:
         return None
+
+
+def former_names(root, keys):
+    """The name each topic's workspace folder records (`<name>--<chat>-<thread>`)."""
+    names = {}
+    for key in keys:
+        folder = workspace(root, key) if root else None
+        if folder:
+            names[key] = folder.name[:-len("--" + key)]
+    return names
 
 
 def checkpoint_texts(root, keys):
@@ -482,7 +517,8 @@ def main():
         except (RuntimeError, ValueError, subprocess.TimeoutExpired):
             continue  # no retained card, or an ambiguous selector: fall back to the checkpoint
     records = active_topics(inventory, observers, checkpoint_texts(args.topics_root, [k for _, k, _ in rows]),
-                            days=args.days, limit=args.limit, continue_link=args.continue_link, publications=publications)
+                            days=args.days, limit=args.limit, continue_link=args.continue_link, publications=publications,
+                            former=former_names(args.topics_root, [k for _, k, _ in rows]))
     if args.action == "plan":
         print(json.dumps(records, ensure_ascii=False, indent=1))
         return

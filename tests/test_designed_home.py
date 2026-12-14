@@ -14,7 +14,8 @@ from urllib.request import Request, urlopen
 from daimon_home.registry import Registry, token_digest
 from daimon_home.server import TopicRecords, serve
 from daimon_home.surface import CATALOG, project, project_topic, relative
-from daimon_home.topics import (RECEIPT, active_topics, attribute, checkpoint_sections, observer_sections,
+from daimon_home.topics import (RECEIPT, active_topics, attribute, checkpoint_sections, describes_former_topic,
+                                observer_sections,
                                 scan_receipts)
 
 NOW = datetime(2026, 12, 14, 9, 0, tzinfo=timezone.utc)
@@ -111,6 +112,24 @@ class TopicRecordsTest(unittest.TestCase):
         dmk = records()["items"][1]
         self.assertNotIn("source", dmk)
         self.assertNotIn("purpose", dmk)
+
+    def test_a_card_from_before_a_rename_is_not_this_topics_purpose(self):
+        old = OBSERVER.replace("#Holodeck", "#Refactor").replace("Holodeck's visual redesign",
+                                                                  "Char Design rigs, frame by frame")
+        old += "\n\nUse /interaction sources #Refactor to inspect selected original support."
+        self.assertTrue(describes_former_topic(old, "Refactor", "Char Design"))
+        self.assertFalse(describes_former_topic(OBSERVER, "Holodeck", "Holodeck"))
+        self.assertFalse(describes_former_topic(OBSERVER, "dmn.homes", "dmn_homes"))  # same name, folder-safe
+        self.assertFalse(describes_former_topic(old.replace("rigs", "rigs, now the Refactor"), "Refactor",
+                                                "Char Design"))  # the card already knows the new name
+        dmk = next(i for i in records()["items"] if i["title"] == "DMK")
+        card = old.replace("#Refactor", "#DMK")
+        pick = lambda rec: next(i for i in rec["items"] if i["key"] == dmk["key"])
+        shown = pick(active_topics(INVENTORY, {dmk["key"]: card}, {}, former={dmk["key"]: "Char Design"}))
+        self.assertNotIn("purpose", shown)
+        self.assertNotIn("Char Design", json.dumps(shown))
+        kept = pick(active_topics(INVENTORY, {dmk["key"]: card}, {}, former={dmk["key"]: "DMK"}))
+        self.assertEqual(kept["source"], "observer")
 
     def test_receipts_need_the_publisher_escape_level(self):
         once = b'{"timestamp":"2026-12-14T08:38:11.714Z","c":"{\\"status\\": \\"published\\", \\"url\\": \\"https://h/works/' + REF_A.encode() + b'/current/x\\"}"}\n'
