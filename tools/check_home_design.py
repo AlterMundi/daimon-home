@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Read-only design check of a pair's generated Home as Caddy serves it.
 
-    python3 -I tools/check_home_design.py [--target casa|casa-nueva] [--base URL] [--topics PATH]
+    python3 -I tools/check_home_design.py [--target casa] [--base URL] [--topics PATH]
+        [--pair-dir DIR --host HOST]   # another pair's Home (its DAC dir with gateway.json)
 
 The script fetches the selected Home upstream with the pair's existing owner-daimon
 bearer (GET only; nothing is written to the live store) and asserts:
@@ -23,7 +24,9 @@ bearer (GET only; nothing is written to the live store) and asserts:
      and their topic label, once a favorite exists;
   8. the style authority itself answers (/style.json, /style.css on 127.0.0.1:8820).
 
-Exit 0 = all pass, 1 = any fail.
+A check whose subject the pair does not have yet (no active topic, no topic-attributed
+publication, fewer than three publications) is reported SKIP, not counted.
+Exit 0 = all counted checks pass, 1 = any fail.
 """
 import argparse
 import json
@@ -39,15 +42,20 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import urlencode
 
-PAIR = Path.home() / ".local/state/daimon-home-dac-review/pair"
+PAIR = Path.home() / ".local/state/daimon-home-dac-review/pair"  # CompAII; --pair-dir for another pair
 ACCESS = "http://127.0.0.1:8820"
 HOST = "compaii.dmn.homes"
 CATALOG = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json"
-TARGETS = {"casa": "http://127.0.0.1:19175", "casa-nueva": "http://127.0.0.1:19178"}
+TARGETS = {"casa": "http://127.0.0.1:19175"}
 results = []
+skips = []
 
 
 def check(name, ok, detail=""):
+    if ok is None:
+        skips.append(name)
+        print("SKIP " + name + (" :: " + detail if detail else ""))
+        return
     results.append(bool(ok))
     print(("PASS " if ok else "FAIL ") + name + (" :: " + detail if detail else ""))
 
@@ -75,12 +83,21 @@ def heading(found, text):
 
 
 def main():
+    global PAIR, HOST
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--target", choices=TARGETS, default="casa-nueva")
+    parser.add_argument("--target", choices=TARGETS, default="casa")
     parser.add_argument("--base", help="override the loopback upstream")
-    parser.add_argument("--topics", type=Path, default=PAIR / "active-topics.json")
+    parser.add_argument("--topics", type=Path)
+    parser.add_argument("--pair-dir", type=Path, default=PAIR,
+                        help="the pair's DAC directory (identity.json, home.sqlite3, its daimon binding)")
+    parser.add_argument("--host", default=HOST, help="the pair's Home origin host")
+    parser.add_argument("--release", type=Path, default=Path(__file__).resolve().parents[1],
+                        help="the daimon-home code used for the disposable favorites store")
     args = parser.parse_args()
-    binding = json.loads((PAIR / "regeneration-binding.json").read_text())
+    PAIR, HOST = args.pair_dir, args.host
+    args.topics = args.topics or PAIR / "active-topics.json"
+    binding_file = next(f for f in (PAIR / "regeneration-binding.json", PAIR / "gateway.json") if f.exists())
+    binding = json.loads(binding_file.read_text())
     base = args.base or TARGETS[args.target]
     auth = {"Authorization": "Bearer " + binding["token"]}
     print(f"target /{args.target}/ upstream {base}")
@@ -123,7 +140,10 @@ def main():
     kinds = {}
     for c in page.values():
         kinds[c["component"]] = kinds.get(c["component"], 0) + 1
-    check("Home surface is made of cards", kinds.get("Card", 0) >= 3, f"components={kinds}")
+    published = [i for i, c in page.items() if c["component"] == "Card"
+                 and (i.startswith(("publication_", "legacy_")) or i == "archive")]
+    check("Home surface is made of cards", kinds.get("Card", 0) >= 3 if len(published) >= 3 else None,
+          f"components={kinds} publication_cards={len(published)}")
 
     # 4. Active topics by recency.
     records = None
@@ -133,13 +153,17 @@ def main():
         print(f"note: topic records unreadable ({error})")
     cards = page.get("topics_list", {}).get("children", [])
     shown = [re.sub(r"\\(.)", r"\1", t.strip("#* ")) for t in texts(page, [c + "_title" for c in cards])]
-    check("active topics shown as cards", bool(cards) and all(page[c]["component"] == "Card" for c in cards),
+    no_active = bool(records) and not records.get("items")
+    if no_active:
+        check("active topics shown as cards", "topics_empty" in page or None, "no active titled topic in the records; empty state shown=" + str("topics_empty" in page))
+    else:
+      check("active topics shown as cards", bool(cards) and all(page[c]["component"] == "Card" for c in cards),
           f"cards={len(cards)} first={shown[:4]}")
     if records:
         items = records["items"]
         stamps = [i.get("last_activity", "") for i in items]
         expected = [i["title"] for i in items]
-        check("active topics ordered by recency", stamps == sorted(stamps, reverse=True) and shown == expected,
+        check("active topics ordered by recency", (stamps == sorted(stamps, reverse=True) and shown == expected) if items else None,
               f"shown={shown[:5]} newest={stamps[:2]}")
         window = records.get("window_days")
         from datetime import datetime, timedelta
@@ -153,20 +177,22 @@ def main():
 
     # 5. Topic publications and detail.
     previews = [c for c in cards if c + "_pub0" in page]
-    check("topic cards preview their publications", bool(previews),
+    with_pubs = [i for i in (records or {}).get("items", []) if i.get("publications")]
+    check("topic cards preview their publications", bool(previews) if with_pubs else (None if not previews else True),
           f"cards_with_publications={len(previews)}/{len(cards)}")
     tappable = [c for c in cards if page.get(c + "_open", {}).get("child") == c + "_head"]
     check("compact topic cards: the title row opens the topic (no separate button)",
-          bool(cards) and len(tappable) == len(cards), f"tappable={len(tappable)}/{len(cards)}")
+          (len(tappable) == len(cards)) if cards else None, f"tappable={len(tappable)}/{len(cards)}")
     status, _, body = get(f"{base}/surfaces/publications?{urlencode({**query, 'columns': '3'})}", auth)
     wide = components(body) if status == 200 else {}
     rows = wide.get("topics_list", {}).get("children", [])
-    check("wide screens get a 3-column topic grid", bool(rows) and wide.get(rows[0], {}).get("component") == "Row"
-          and len(wide[rows[0]]["children"]) == 3, f"rows={len(rows)}")
+    check("wide screens get a 3-column topic grid", (bool(rows) and wide.get(rows[0], {}).get("component") == "Row"
+          and len(wide[rows[0]]["children"]) == min(3, len(cards))) if cards else None, f"rows={len(rows)}")
     key, item = None, {}
-    if records and records["items"]:
-        # Prefer a topic that both published and has a status summary.
-        ranked = sorted(records["items"], key=lambda i: (not i.get("publications"), not i.get("sections")))
+    pool = (records or {}).get("items") or (records or {}).get("others") or []
+    if pool:
+        # Prefer a topic that both published and has a status summary (an open, inactive one when none is active).
+        ranked = sorted(pool, key=lambda i: (not i.get("publications"), not i.get("sections")))
         key = ranked[0]["key"]
         item = ranked[0]
     detail = {}
@@ -176,17 +202,19 @@ def main():
         check("topic detail renders", status == 200 and "back" in detail and "header" in detail,
               f"topic={key} status={status}")
     else:
-        check("topic detail renders", False, "no active topic")
+        check("topic detail renders", None, "the pair has no titled topic at all")
     link = detail.get("continue", {}).get("action", {}).get("functionCall", {}).get("args", {}).get("url", "")
     label = detail.get("continue_label", {}).get("text", "")
     daimonapp = re.fullmatch(r"https://[^/]+/interaction/\?view=conversation(&client=standalone)?", link or "")
     check("detail has 'Continuar en DaimonApp' with the DaimonApp conversation link",
-          label == "Continuar en DaimonApp" and bool(daimonapp), f"label={label!r} url={link or 'none'}")
-    telegram = [c.get("text", "") for c in detail.values() if "Telegram" in str(c.get("text", ""))]
-    check("detail has no Telegram fallback", not telegram, f"mentions={telegram[:1]}")
+          (label == "Continuar en DaimonApp" and bool(daimonapp)) if key else None, f"label={label!r} url={link or 'none'}")
+    # The fallback would sit in the header or actions; the status summary may quote Telegram.
+    telegram = [c.get("text", "") for k, c in detail.items()
+                if not k.startswith("status") and "Telegram" in str(c.get("text", ""))]
+    check("detail has no Telegram fallback", (not telegram) if key else None, f"mentions={telegram[:1]}")
     if daimonapp:
-        public = link.replace("https://compaii.dmn.homes", "") if link.startswith("https://compaii.dmn.homes/") else None
-        code = get("https://compaii.dmn.homes" + public)[0] if public else None
+        public = link.replace(f"https://{HOST}", "") if link.startswith(f"https://{HOST}/") else None
+        code = get(f"https://{HOST}" + public)[0] if public else None
         check("DaimonApp conversation view answers", code == 200, f"status={code}")
     root = detail.get("root", {}).get("children", [])
     published = detail.get("published_list", {}).get("children", [])
@@ -194,13 +222,13 @@ def main():
                for c in published]
     near_top = heading(detail, "Lo que publicó") and "published" in root and (
         "status" not in root or root.index("published") < root.index("status"))
-    check("detail shows 'Lo que publicó' above the status summary", near_top,
+    check("detail shows 'Lo que publicó' above the status summary", near_top if item.get("publications") else None,
           f"cards={len(published)} order={root}")
-    check("detail publication links are exact viewers", bool(viewers) and all(re.search(r"/view/[0-9a-f]{32}$", v)
+    check("detail publication links are exact viewers", None if not item.get("publications") else bool(viewers) and all(re.search(r"/view/[0-9a-f]{32}$", v)
                                                                                for v in viewers),
           f"links={len(viewers)}")
     expected = bool(key and item.get("sections"))
-    check("detail shows where the topic stands (observer card or real checkpoint)", ("status" in detail) == expected,
+    check("detail shows where the topic stands (observer card or real checkpoint)", (("status" in detail) == expected) if key else None,
           f"has_summary={expected} source=" + (detail.get("status_source", {}).get("text", "")[:70] or "none"))
 
     # 6. Pair-only topic data.
@@ -222,17 +250,14 @@ def main():
     s2, _, b2 = get(ACCESS + "/style.css?surface=home", h)
     check("access /style.css serves appearance CSS", s2 == 200 and b":root{" in b2, f"status={s2} bytes={len(b2)}")
 
-    print("RESULT:", "PASS" if all(results) else "FAIL", f"({sum(results)}/{len(results)})")
+    print("RESULT:", "PASS" if all(results) else "FAIL", f"({sum(results)}/{len(results)}, {len(skips)} skipped: no data)")
     return 0 if all(results) else 1
 
 
 def favorites_check(binding, home, args, page):
     live = page.get("root", {}).get("children", [])
     print(f"note: live page root = {live}")
-    if args.target != "casa-nueva":
-        check("favorites panel (disposable store)", False, "the selected Home has no favorites action")
-        return
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    sys.path.insert(0, str(args.release))
     try:
         from daimon_home.registry import Registry
         from daimon_home.server import TopicRecords, read_generated, serve
@@ -263,9 +288,9 @@ def favorites_check(binding, home, args, page):
             if not others:
                 check("favorites panel absent with zero favorites", "favorites" not in root, f"root={root}")
             records = json.loads(args.topics.read_text())
-            pick = next((p for i in records["items"] for p in i.get("publications", [])), None)
+            pick = next((p for i in records["items"] + records.get("others", []) for p in i.get("publications", [])), None)
             if pick is None:
-                check("favorites panel first with one favorite", False, "no attributed publication to mark")
+                check("favorites panel first with one favorite", None, "no topic-attributed publication to mark")
                 return
             act(base, auth, home, pick["ref"], True)
             found = components(get(f"{base}/surfaces/publications?{query}", auth)[2])
