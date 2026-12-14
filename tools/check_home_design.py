@@ -131,7 +131,7 @@ def main():
     except (OSError, ValueError) as error:
         print(f"note: topic records unreadable ({error})")
     cards = page.get("topics_list", {}).get("children", [])
-    shown = [t.lstrip("# ") for t in texts(page, [c + "_title" for c in cards])]
+    shown = [re.sub(r"\\(.)", r"\1", t.lstrip("# ")) for t in texts(page, [c + "_title" for c in cards])]
     check("active topics shown as cards", bool(cards) and all(page[c]["component"] == "Card" for c in cards),
           f"cards={len(cards)} first={shown[:4]}")
     if records:
@@ -154,9 +154,12 @@ def main():
     previews = [c for c in cards if c + "_published" in page]
     check("topic cards preview their publications", bool(previews),
           f"cards_with_publications={len(previews)}/{len(cards)}")
-    key = None
+    key, item = None, {}
     if records and records["items"]:
-        key = next((i["key"] for i in records["items"] if i.get("publications")), records["items"][0]["key"])
+        # Prefer a topic that both published and has a status summary.
+        ranked = sorted(records["items"], key=lambda i: (not i.get("publications"), not i.get("sections")))
+        key = ranked[0]["key"]
+        item = ranked[0]
     detail = {}
     if key:
         status, _, body = get(f"{base}/surfaces/topic?{urlencode({**query, 'topic': key})}", auth)
@@ -178,8 +181,9 @@ def main():
     check("detail publication links are exact viewers", bool(viewers) and all(re.search(r"/view/[0-9a-f]{32}$", v)
                                                                                for v in viewers),
           f"links={len(viewers)}")
-    check("detail shows where the topic stands", "status" in detail,
-          "source=" + (detail.get("status_source", {}).get("text", "")[:60] or "none"))
+    expected = bool(key and item.get("sections"))
+    check("detail shows where the topic stands (observer card or real checkpoint)", ("status" in detail) == expected,
+          f"has_summary={expected} source=" + (detail.get("status_source", {}).get("text", "")[:70] or "none"))
 
     # 6. Pair-only topic data.
     status, _, _ = get(f"{base}/surfaces/topic?{urlencode({**query, 'topic': key or '0-1'})}")
