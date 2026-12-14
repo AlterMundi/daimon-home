@@ -142,7 +142,10 @@ def main():
         kinds[c["component"]] = kinds.get(c["component"], 0) + 1
     published = [i for i, c in page.items() if c["component"] == "Card"
                  and (i.startswith(("publication_", "legacy_")) or i == "archive")]
-    check("Home surface is made of cards", kinds.get("Card", 0) >= 3 if len(published) >= 3 else None,
+    # Fails only when there is enough to show; publication cards are those the daimon bearer sees
+    # (catalog works appear only for a browser session).
+    carded = kinds.get("Card", 0) >= 3
+    check("Home surface is made of cards", True if carded else (None if len(published) < 3 else False),
           f"components={kinds} publication_cards={len(published)}")
 
     # 4. Active topics by recency.
@@ -187,7 +190,7 @@ def main():
     wide = components(body) if status == 200 else {}
     rows = wide.get("topics_list", {}).get("children", [])
     check("wide screens get a 3-column topic grid", (bool(rows) and wide.get(rows[0], {}).get("component") == "Row"
-          and len(wide[rows[0]]["children"]) == min(3, len(cards))) if cards else None, f"rows={len(rows)}")
+          and len(wide[rows[0]]["children"]) == 3) if cards else None, f"rows={len(rows)}")
     key, item = None, {}
     pool = (records or {}).get("items") or (records or {}).get("others") or []
     if pool:
