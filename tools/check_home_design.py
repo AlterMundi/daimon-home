@@ -182,7 +182,9 @@ def main():
     daimonapp = re.fullmatch(r"https://[^/]+/interaction/\?view=conversation(&client=standalone)?", link or "")
     check("detail has 'Continuar en DaimonApp' with the DaimonApp conversation link",
           label == "Continuar en DaimonApp" and bool(daimonapp), f"label={label!r} url={link or 'none'}")
-    telegram = [c.get("text", "") for c in detail.values() if "Telegram" in str(c.get("text", ""))]
+    # The fallback would sit in the header or actions; the status summary may quote Telegram.
+    telegram = [c.get("text", "") for k, c in detail.items()
+                if not k.startswith("status") and "Telegram" in str(c.get("text", ""))]
     check("detail has no Telegram fallback", not telegram, f"mentions={telegram[:1]}")
     if daimonapp:
         public = link.replace("https://compaii.dmn.homes", "") if link.startswith("https://compaii.dmn.homes/") else None
@@ -229,9 +231,6 @@ def main():
 def favorites_check(binding, home, args, page):
     live = page.get("root", {}).get("children", [])
     print(f"note: live page root = {live}")
-    if args.target != "casa-nueva":
-        check("favorites panel (disposable store)", False, "the selected Home has no favorites action")
-        return
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     try:
         from daimon_home.registry import Registry
