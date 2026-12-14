@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from hashlib import sha256
 import json
+import re
 import sqlite3
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -21,6 +22,11 @@ def encoded(value):
 def token_digest(value):
     return sha256(value.encode()).hexdigest()
 
+
+# A Gateway topic reference: chat id and positive thread id.
+TOPIC = re.compile(r"-?[0-9]{1,20}-[0-9]{1,20}")
+# A publication a favorite can name: a Home publication or a Home catalog work.
+PUBLICATION = re.compile(r"[0-9a-f]{32}")
 
 # Projection surfaces a publication can be hidden on (see surface.SURFACES).
 PROJECTIONS = frozenset({"web", "holodeck"})
@@ -58,6 +64,10 @@ class Registry:
             # Owner-selected surface filters. A separate table keeps earlier
             # writers' publication rows valid; absence means visible everywhere.
             db.execute("CREATE TABLE IF NOT EXISTS surface_filters (publication TEXT PRIMARY KEY, hidden_on TEXT NOT NULL)")
+            # Pair-owned favorites: each of the pair's actors marks publications
+            # (a Home publication or a Home catalog work, by reference) it wants first.
+            db.execute("CREATE TABLE IF NOT EXISTS favorites (actor TEXT NOT NULL, publication TEXT NOT NULL, "
+                       "revision TEXT NOT NULL, PRIMARY KEY(actor, publication))")
             db.execute("CREATE TABLE IF NOT EXISTS receipts (actor TEXT, action TEXT, key TEXT, body TEXT, result TEXT, PRIMARY KEY(actor, action, key))")
             db.execute("INSERT OR IGNORE INTO home VALUES(1, ?, ?)", (self.home, uuid4().hex))
             require(db.execute("SELECT ref FROM home").fetchone()[0] == self.home)
@@ -147,7 +157,13 @@ class Registry:
         # A reader cannot observe a revision caused solely by hidden content.
         revision = (db.execute("SELECT revision FROM home").fetchone()[0]
                     if actor[1] != "reader" else token_digest(encoded(entries)))
-        return {"ref": self.home, "type": "home", "revision": revision, "data": {"publications": entries}}
+        data = {"publications": entries}
+        if actor[1] != "reader":
+            # Favorites are the pair's own state and never part of a reader's projection.
+            # Newest-marked first.
+            data["favorites"] = [{"publication": row[0], "actor": row[1]} for row in db.execute(
+                "SELECT publication, actor FROM favorites ORDER BY rowid DESC")]
+        return {"ref": self.home, "type": "home", "revision": revision, "data": data}
 
     def read(self, actor, ref):
         with self.connection() as db:
@@ -212,6 +228,19 @@ class Registry:
                 require(db.execute("SELECT 1 FROM publications WHERE ref=?", (args["publication"],)).fetchone())
                 self.set_filter(db, args["publication"], hidden_on)
                 result = {"ref": args["publication"], "hiddenOn": hidden_on}
+            elif action == "home.favorite":
+                require(set(args) == {"publication", "favorite"} and isinstance(args["favorite"], bool))
+                publication = args["publication"]
+                require(isinstance(publication, str) and PUBLICATION.fullmatch(publication) is not None)
+                if args["favorite"]:
+                    count = db.execute("SELECT COUNT(*) FROM favorites WHERE actor=?", (actor[0],)).fetchone()[0]
+                    if count >= 64:
+                        raise Failure(409, "capacity")
+                    db.execute("INSERT INTO favorites VALUES(?, ?, ?) ON CONFLICT(actor, publication) DO NOTHING",
+                               (actor[0], publication, state["revision"]))
+                else:
+                    db.execute("DELETE FROM favorites WHERE actor=? AND publication=?", (actor[0], publication))
+                result = {"publication": publication, "favorite": args["favorite"]}
             else:
                 require(action == "home.set-readers" and set(args) == {"publication", "readers"})
                 require(isinstance(args["publication"], str))
