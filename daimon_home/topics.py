@@ -9,17 +9,20 @@ The records are a pure function of three read-only inputs:
   (`observer summary #Topic`, `model_call: false`), when one exists;
 - the topic's continuity checkpoint (`CONTINUITY.md`) in its workspace, used only
   for sections that hold real content rather than the migration template;
-- what each topic published: the Home publisher's own `"status": "published"`
-  receipt recorded in a native transcript, joined to the topic through the
-  Gateway's record of that native thread (exact provenance, never a title match),
-  and the publication's current entry in the pair's Home store.
+- what each topic published. A publication that records the topic it was
+  published from (`topic`, the stable `<chat>-<thread>` key, in the Home
+  publisher's store entry or a DAC edition's provenance) is attributed to that
+  topic exactly (`"provenance": "exact"`). Older publications without it fall back
+  to the Home publisher's own `"status": "published"` receipt recorded in a native
+  transcript, joined to the topic through the Gateway's record of that native
+  thread (`"provenance": "inferred"`); never a title match.
 
 No model turn runs. The same inputs always produce the same records. The output
 holds topic titles and summaries, which are private to the pair: write it with
 owner-only permissions and serve it only to the pair's own actors.
 
     daimon-home-topics refresh --output PATH --topics-root DIR --control CMD [--continue-link URL]
-        [--gateway-db DB --transcripts DIR... --home-store STATE --pair-human REF --cache PATH]
+        [--home-store STATE --pair-human REF] [--home-dac DB] [--gateway-db DB --transcripts DIR... --cache PATH]
     daimon-home-topics plan INVENTORY.json [--topics-root DIR]
 """
 import argparse
@@ -31,9 +34,12 @@ from pathlib import Path
 import re
 import unicodedata
 import shlex
+import sqlite3
 import subprocess
 from tempfile import NamedTemporaryFile
 from urllib.parse import urlsplit
+
+from .registry import topic_ref
 
 SCHEMA = "dm.home-active-topics/v1"
 INVENTORY = "telecodex.topic-inventory/v1"
@@ -203,39 +209,85 @@ def visible_to_pair(entry, pair_human):
             and pair_human in (entry.get("recipients") or []))
 
 
-def attribute(receipts, threads, entries, *, pair_human=None, limit=PUBLICATIONS_PER_TOPIC):
-    """Publications per topic from exact provenance.
+def edition_topics(entry):
+    """(topic key, instant) for each retained edition of a store entry that records its topic."""
+    editions = [entry, *(v for v in entry.get("versions") or [] if isinstance(v, dict))]
+    return [(topic_ref(e["topic"]), parse_time(e.get("updated_at"))) for e in editions if topic_ref(e.get("topic"))]
 
-    receipts: (native thread, artifact ref, receipt instant) found in transcripts.
-    threads: native thread -> topic key, as recorded by the Gateway.
-    entries: the Home store's current entries. Retired or unknown refs are dropped,
-    as are publications whose audience does not include the pair.
+
+def store_item(ref, entry):
+    item = {"ref": ref, "title": clip(str(entry.get("title") or entry.get("id") or ref), 120),
+            "kind": entry.get("kind"), "viewer": "/view/" + ref}
+    if entry.get("summary"):
+        item["summary"] = clip(str(entry["summary"]), 240)
+    point = entry.get("entrypoint")
+    if entry.get("kind") == "artifact" and isinstance(point, str) and IMAGE.search(point) and "/" not in point:
+        item["image"] = f"/works/{ref}/current/{point}"
+    return item
+
+
+def dac_item(publication):
+    item = {"ref": publication["ref"], "title": clip(str(publication["title"]), 120), "kind": publication["kind"]}
+    if publication["kind"] == "link":
+        item["url"] = publication["content"]
+    else:
+        item["summary"] = clip(str(publication["content"]), 240)
+    return item
+
+
+def attribute(receipts, threads, entries, *, pair_human=None, limit=PUBLICATIONS_PER_TOPIC, dac=()):
+    """Publications per topic, from the topic each publication records it was published from.
+
+    entries: the Home store's current entries. An edition's `topic` (and the
+    instant it was published) attributes the publication to that topic exactly.
+    dac: the pair's DAC publications with their editions' recorded topics (dac_provenance).
+    receipts: (native thread, artifact ref, receipt instant) found in transcripts, and
+    threads: native thread -> topic key as recorded by the Gateway. A receipt only
+    attributes what predates recorded provenance: a publication none of whose
+    retained editions records a topic, or a receipt older than its first that does.
+    Retired or unknown refs are dropped, as are publications whose audience does
+    not include the pair. Each item says which source attributed it.
     """
     current = {entry["artifact_ref"]: entry for entry in entries
-               if isinstance(entry, dict) and isinstance(entry.get("artifact_ref"), str)}
-    latest = {}
+               if isinstance(entry, dict) and isinstance(entry.get("artifact_ref"), str)
+               and visible_to_pair(entry, pair_human)}
+    found, items, recorded_since = {}, {}, {}
+
+    def note(key, ref, moment, source):
+        moment_was, source_was = found.get((key, ref), (None, None))
+        found[key, ref] = (max(m for m in (moment, moment_was) if m),
+                           "exact" if "exact" in (source, source_was) else source)
+
+    for ref, entry in current.items():
+        items[ref] = store_item(ref, entry)
+        marked = edition_topics(entry)
+        if marked:
+            recorded_since[ref] = min((m for _, m in marked if m), default=None)
+        for key, moment in marked:
+            if key and moment:
+                note(key, ref, moment, "exact")
+    for publication in dac:
+        ref = publication["ref"]
+        items[ref] = dac_item(publication)
+        for key, at in publication["editions"]:
+            moment = parse_time(at)
+            if topic_ref(key) and moment:
+                note(key, ref, moment, "exact")
     for thread, ref, at in receipts:
-        key, entry = threads.get(thread), current.get(ref)
-        moment = parse_time(at)
-        if not key or not entry or not moment or not visible_to_pair(entry, pair_human):
+        key, moment = threads.get(thread), parse_time(at)
+        if not key or ref not in current or not moment:
             continue
-        if (key, ref) not in latest or moment > latest[key, ref]:
-            latest[key, ref] = moment
+        if ref in recorded_since and (recorded_since[ref] is None or moment >= recorded_since[ref]):
+            continue  # this publication records where it was published from
+        note(key, ref, moment, "inferred")
     by_topic = {}
-    for (key, ref), moment in latest.items():
-        entry = current[ref]
-        item = {"ref": ref, "title": clip(str(entry.get("title") or entry.get("id") or ref), 120),
-                "kind": entry.get("kind"), "published_at": iso(moment), "attribution": "publisher-receipt",
-                "viewer": "/view/" + ref}
-        if entry.get("summary"):
-            item["summary"] = clip(str(entry["summary"]), 240)
-        point = entry.get("entrypoint")
-        if entry.get("kind") == "artifact" and isinstance(point, str) and IMAGE.search(point) and "/" not in point:
-            item["image"] = f"/works/{ref}/current/{point}"
+    for (key, ref), (moment, source) in found.items():
+        item = dict(items[ref], published_at=iso(moment), provenance=source,
+                    attribution="publication-topic" if source == "exact" else "publisher-receipt")
         by_topic.setdefault(key, []).append(item)
-    for items in by_topic.values():
-        items.sort(key=lambda item: (item["published_at"], item["ref"]), reverse=True)
-        del items[limit:]
+    for listed in by_topic.values():
+        listed.sort(key=lambda item: (item["published_at"], item["ref"]), reverse=True)
+        del listed[limit:]
     return by_topic
 
 
@@ -375,7 +427,6 @@ def write_private(path, value):
 
 def gateway_threads(database):
     """Native thread -> topic key, read-only from the Gateway's own turn records."""
-    import sqlite3
     db = sqlite3.connect(f"file:{database}?mode=ro", uri=True, timeout=5)
     try:
         rows = db.execute("SELECT DISTINCT t.native_thread_id, s.chat_id, s.thread_id FROM turns t "
@@ -460,6 +511,28 @@ def receipts_from(roots, threads, cache_path):
     return result
 
 
+def dac_provenance(database):
+    """The pair's current DAC publications with the topic each of their editions recorded.
+
+    Read-only. A store from before provenance has no table and contributes nothing."""
+    db = sqlite3.connect(f"file:{database}?mode=ro", uri=True, timeout=5)
+    try:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='provenance'").fetchone():
+            return []
+        rows = db.execute("SELECT p.ref, e.body, v.topic, v.recorded_at FROM provenance v "
+                          "JOIN editions x ON x.ref=v.edition JOIN publications p ON p.ref=x.publication "
+                          "JOIN editions e ON e.ref=p.selected ORDER BY p.rowid, v.recorded_at").fetchall()
+    finally:
+        db.close()
+    publications = {}
+    for ref, body, topic, at in rows:
+        current = json.loads(body)
+        publication = publications.setdefault(ref, {"ref": ref, "title": current["title"], "kind": current["kind"],
+                                                    "content": current["content"], "editions": []})
+        publication["editions"].append((topic, at))
+    return list(publications.values())
+
+
 def store_entries(path):
     value = json.loads(Path(path).read_text())
     if not isinstance(value, dict) or not isinstance(value.get("entries"), list):
@@ -490,6 +563,7 @@ def main():
         command.add_argument("--transcripts", type=Path, action="append", default=[],
                              help="a directory of native transcripts (Codex sessions, Claude projects)")
         command.add_argument("--home-store", type=Path, help="the pair's Home publisher state.json")
+        command.add_argument("--home-dac", type=Path, help="the pair's DAC Home store (home.sqlite3), opened read-only")
         command.add_argument("--pair-human", help="the pair human's recipient reference")
         command.add_argument("--cache", type=Path, help="private incremental transcript scan cache")
     refresh = commands.choices["refresh"]
@@ -500,10 +574,14 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     publications = {}
-    if args.gateway_db and args.transcripts and args.home_store:
-        threads = gateway_threads(args.gateway_db)
-        publications = attribute(receipts_from(args.transcripts, threads, args.cache), threads,
-                                 store_entries(args.home_store), pair_human=args.pair_human)
+    if args.home_store or args.home_dac:
+        threads, receipts = {}, []
+        if args.gateway_db and args.transcripts and args.home_store:
+            threads = gateway_threads(args.gateway_db)
+            receipts = receipts_from(args.transcripts, threads, args.cache)
+        publications = attribute(receipts, threads, store_entries(args.home_store) if args.home_store else [],
+                                 pair_human=args.pair_human,
+                                 dac=dac_provenance(args.home_dac) if args.home_dac else ())
     if args.action == "plan":
         inventory = json.loads(args.inventory.read_text())
         inventory = inventory.get("result", inventory)
@@ -530,8 +608,11 @@ def main():
             previous = None
     changed = previous != content_digest(records)
     write_private(args.output, records)
+    attributed = [p for item in records["items"] + records["others"] for p in item.get("publications") or []]
     print(json.dumps({"items": len(records["items"]), "more": len(records["more"]), "changed": changed,
-                      "topics_with_publications": sum(1 for item in records["items"] if item.get("publications"))}))
+                      "topics_with_publications": sum(1 for item in records["items"] if item.get("publications")),
+                      "attributed": {source: sum(1 for p in attributed if p["provenance"] == source)
+                                     for source in ("exact", "inferred")}}))
 
 
 if __name__ == "__main__":

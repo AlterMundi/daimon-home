@@ -40,7 +40,11 @@ their visible projection, so a pair-only publication does not change them.
   `kind` (`note` or `link`), content and explicit `readers` array. Use
   `[]` for the pair. For the next edition, pass the existing
   `publication` instead of `readers`. The result identifies the stable
-  publication and exact edition references.
+  publication and exact edition references. An optional `topic` records the
+  Gateway topic the edition was published from: its stable key
+  `<chat_id>-<thread_id>` (thread > 0), never the topic's label. It is written
+  once with the edition, never inherited by the next one, and shown only to the
+  pair (`topic` in its entries and publication reads).
 - `home.set-readers` sets current readers of a publication. Historical reads
   also require the grant recorded at the edition. To share with a newly
   invited reader, set the current grant and publish the next edition.
@@ -124,10 +128,15 @@ DaimonApp's conversation view (`--continue-link`). Publications follow, grouped 
 
 `daimon-home-topics refresh` writes the private topic records the server reads
 with `--topics`. It runs no model: it reads the Gateway's `topics list` and
-`observer summary` control commands, each topic's `CONTINUITY.md`, and
-attributes a publication to a topic only from the Home publisher's own
-`"status": "published"` receipt in a native transcript whose thread the Gateway
-records for that topic. Run it from a timer; `--generated-ledger` lets the page
+`observer summary` control commands and each topic's `CONTINUITY.md`. A
+publication is attributed to the topic it records it was published from: the
+`topic` of a Home publisher store entry (`--home-store`, the publisher's
+`--topic` or its detection inside a Gateway topic turn) or of a DAC edition
+(`--home-dac`, read-only). Each attributed publication carries `"provenance":
+"exact"`. Older publications without a recorded topic fall back to the Home
+publisher's own `"status": "published"` receipt in a native transcript whose
+thread the Gateway records for that topic (`"provenance": "inferred"`); a receipt
+never overrides recorded provenance. Run it from a timer; `--generated-ledger` lets the page
 place the regenerated identity, topics and archive publications.
 
 ## Verification
