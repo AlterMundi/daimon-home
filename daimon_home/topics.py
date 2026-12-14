@@ -18,7 +18,7 @@ No model turn runs. The same inputs always produce the same records. The output
 holds topic titles and summaries, which are private to the pair: write it with
 owner-only permissions and serve it only to the pair's own actors.
 
-    daimon-home-topics refresh --output PATH --topics-root DIR --control CMD [--chat-link URL]
+    daimon-home-topics refresh --output PATH --topics-root DIR --control CMD [--continue-link URL]
         [--gateway-db DB --transcripts DIR... --home-store STATE --pair-human REF --cache PATH]
     daimon-home-topics plan INVENTORY.json [--topics-root DIR]
 """
@@ -260,7 +260,7 @@ def topic_record(row, observers, checkpoints, publications):
     return item
 
 
-def active_topics(inventory, observers=None, checkpoints=None, *, days=DAYS, limit=LIMIT, chat_link=None,
+def active_topics(inventory, observers=None, checkpoints=None, *, days=DAYS, limit=LIMIT, continue_link=None,
                   publications=None):
     """Records for the Home's topic sections. A pure function of its arguments.
 
@@ -278,8 +278,8 @@ def active_topics(inventory, observers=None, checkpoints=None, *, days=DAYS, lim
                "items": [topic_record(row, observers, checkpoints, publications) for row in keep],
                "more": [title for _, key, title in active if key not in kept],
                "others": [topic_record(row, observers, checkpoints, publications) for row in rows if row[1] not in kept]}
-    if chat_link:
-        records["chat_link"] = chat_link
+    if continue_link:
+        records["continue_link"] = continue_link
     return records
 
 
@@ -436,8 +436,8 @@ def check_link(value):
     if value is None:
         return None
     parts = urlsplit(value)
-    if parts.scheme != "https" or parts.hostname != "t.me" or parts.username or parts.password:
-        raise argparse.ArgumentTypeError("the chat link must be an https://t.me/ URL")
+    if parts.scheme != "https" or not parts.hostname or parts.username or parts.password or parts.fragment:
+        raise argparse.ArgumentTypeError("the continue link must be an https URL")
     return value
 
 
@@ -449,7 +449,8 @@ def main():
         command.add_argument("--topics-root", type=Path)
         command.add_argument("--days", type=int, default=DAYS)
         command.add_argument("--limit", type=int, default=LIMIT)
-        command.add_argument("--chat-link", type=check_link)
+        command.add_argument("--continue-link", type=check_link,
+                             help="where the pair continues a conversation (the DaimonApp conversation view)")
         command.add_argument("--gateway-db", type=Path, help="the Gateway database, opened read-only")
         command.add_argument("--transcripts", type=Path, action="append", default=[],
                              help="a directory of native transcripts (Codex sessions, Claude projects)")
@@ -481,7 +482,7 @@ def main():
         except (RuntimeError, ValueError, subprocess.TimeoutExpired):
             continue  # no retained card, or an ambiguous selector: fall back to the checkpoint
     records = active_topics(inventory, observers, checkpoint_texts(args.topics_root, [k for _, k, _ in rows]),
-                            days=args.days, limit=args.limit, chat_link=args.chat_link, publications=publications)
+                            days=args.days, limit=args.limit, continue_link=args.continue_link, publications=publications)
     if args.action == "plan":
         print(json.dumps(records, ensure_ascii=False, indent=1))
         return

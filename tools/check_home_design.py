@@ -14,7 +14,8 @@ bearer (GET only; nothing is written to the live store) and asserts:
      records' window, matching the private topic records;
   5. topic publications: active-topic cards preview what each topic published, and a
      topic's detail view renders "Lo que publicó" with exact viewer links, the
-     observer/checkpoint status and a "Continuar en Telegram" link;
+     observer/checkpoint status and a "Continuar en DaimonApp" link to the DaimonApp
+     conversation view (no Telegram fallback);
   6. topic data stays with the pair: the topic surface refuses a request without the
      pair's credential, and the public route sends a signed-out browser to sign-in;
   7. favorites: against a disposable copy of the store (never the live one), the
@@ -131,7 +132,7 @@ def main():
     except (OSError, ValueError) as error:
         print(f"note: topic records unreadable ({error})")
     cards = page.get("topics_list", {}).get("children", [])
-    shown = [re.sub(r"\\(.)", r"\1", t.lstrip("# ")) for t in texts(page, [c + "_title" for c in cards])]
+    shown = [re.sub(r"\\(.)", r"\1", t.strip("#* ")) for t in texts(page, [c + "_title" for c in cards])]
     check("active topics shown as cards", bool(cards) and all(page[c]["component"] == "Card" for c in cards),
           f"cards={len(cards)} first={shown[:4]}")
     if records:
@@ -151,9 +152,17 @@ def main():
         check("active topics ordered by recency", False, "no topic records")
 
     # 5. Topic publications and detail.
-    previews = [c for c in cards if c + "_published" in page]
+    previews = [c for c in cards if c + "_pub0" in page]
     check("topic cards preview their publications", bool(previews),
           f"cards_with_publications={len(previews)}/{len(cards)}")
+    tappable = [c for c in cards if page.get(c + "_open", {}).get("child") == c + "_head"]
+    check("compact topic cards: the title row opens the topic (no separate button)",
+          bool(cards) and len(tappable) == len(cards), f"tappable={len(tappable)}/{len(cards)}")
+    status, _, body = get(f"{base}/surfaces/publications?{urlencode({**query, 'columns': '3'})}", auth)
+    wide = components(body) if status == 200 else {}
+    rows = wide.get("topics_list", {}).get("children", [])
+    check("wide screens get a 3-column topic grid", bool(rows) and wide.get(rows[0], {}).get("component") == "Row"
+          and len(wide[rows[0]]["children"]) == 3, f"rows={len(rows)}")
     key, item = None, {}
     if records and records["items"]:
         # Prefer a topic that both published and has a status summary.
@@ -169,7 +178,16 @@ def main():
     else:
         check("topic detail renders", False, "no active topic")
     link = detail.get("continue", {}).get("action", {}).get("functionCall", {}).get("args", {}).get("url", "")
-    check("detail has 'Continuar en Telegram' link", link.startswith("https://t.me/"), f"url={link or 'none'}")
+    label = detail.get("continue_label", {}).get("text", "")
+    daimonapp = re.fullmatch(r"https://[^/]+/interaction/\?view=conversation(&client=standalone)?", link or "")
+    check("detail has 'Continuar en DaimonApp' with the DaimonApp conversation link",
+          label == "Continuar en DaimonApp" and bool(daimonapp), f"label={label!r} url={link or 'none'}")
+    telegram = [c.get("text", "") for c in detail.values() if "Telegram" in str(c.get("text", ""))]
+    check("detail has no Telegram fallback", not telegram, f"mentions={telegram[:1]}")
+    if daimonapp:
+        public = link.replace("https://compaii.dmn.homes", "") if link.startswith("https://compaii.dmn.homes/") else None
+        code = get("https://compaii.dmn.homes" + public)[0] if public else None
+        check("DaimonApp conversation view answers", code == 200, f"status={code}")
     root = detail.get("root", {}).get("children", [])
     published = detail.get("published_list", {}).get("children", [])
     viewers = [detail.get(c + "_open", {}).get("action", {}).get("functionCall", {}).get("args", {}).get("url", "")

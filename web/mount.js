@@ -50,9 +50,15 @@ function topicKey() {
   return match ? match[1] : null;
 }
 
+// A local layout decision: how many card columns this screen holds.
+const wide = matchMedia('(min-width: 1024px)');
+const medium = matchMedia('(min-width: 680px)');
+const columns = () => (wide.matches ? 3 : medium.matches ? 2 : 1);
+
 function surfaceUrl(topic) {
   const query = new URLSearchParams({ref: home, catalog: basicCatalog.id});
   if (topic) query.set('topic', topic);
+  if (columns() > 1) query.set('columns', String(columns()));
   return new URL((topic ? 'surfaces/topic?' : 'surfaces/publications?') + query, base);
 }
 
@@ -199,6 +205,7 @@ try {
   }
   actions = new Set(manifest.actions.map(item => item.name));
   window.addEventListener('hashchange', () => void refresh({navigated: true}));
+  for (const query of [wide, medium]) query.addEventListener('change', () => void refresh({background: true}));
   const source = new EventSource(new URL('events?' + new URLSearchParams({ref: home}), base));
   source.addEventListener('revision', event => {
     try {

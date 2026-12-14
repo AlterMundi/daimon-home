@@ -120,7 +120,7 @@ the last 14 days, most recent first, at most 12, each as a card with its purpose
 and what it published. A card opens the topic surface (`/surfaces/topic?topic=`):
 what the topic published (exact viewer links), where it stands (the Gateway's
 retained observer card, else real checkpoint sections) and a link to continue in
-Telegram. Publications follow, grouped as the pair's notes, works and links.
+DaimonApp's conversation view (`--continue-link`). Publications follow, grouped as the pair's notes, works and links.
 
 `daimon-home-topics refresh` writes the private topic records the server reads
 with `--topics`. It runs no model: it reads the Gateway's `topics list` and

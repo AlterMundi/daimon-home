@@ -248,6 +248,8 @@ def serve(registry, address=("127.0.0.1", 0), *, shared_session=None, web=None, 
                         return self.events(actor, ref)
                     surface = path[len("/surfaces/"):] if path.startswith("/surfaces/") else None
                     origin = shared_session.origin if shared_session else ""
+                    # The client's layout choice; anything else is one column.
+                    columns = {"2": 2, "3": 3}.get(query.get("columns", ["1"])[0], 1)
                     if surface == TOPIC_SURFACE:
                         snapshot = registry.read(actor, ref)
                         records = self.topics_for(actor)
@@ -258,7 +260,7 @@ def serve(registry, address=("127.0.0.1", 0), *, shared_session=None, web=None, 
                             raise Failure(406 if query.get("catalog") != [CATALOG] else 400, "invalid")
                         return self.send(200, {"ref": ref, "revision": snapshot["revision"],
                                                "messages": project_topic(snapshot, records, key, origin=origin,
-                                                                         viewer=actor[0])})
+                                                                         viewer=actor[0], columns=columns)})
                     if surface in SURFACES:
                         snapshot = registry.read(actor, ref)
                         if snapshot["type"] != "home":
@@ -271,7 +273,7 @@ def serve(registry, address=("127.0.0.1", 0), *, shared_session=None, web=None, 
                                                                    topics=self.topics_for(actor),
                                                                    generated=generated() if generated else None,
                                                                    origin=origin, viewer=actor[0],
-                                                                   roles=roles)})
+                                                                   roles=roles, columns=columns)})
                 if self.command == "POST" and path.startswith("/actions/"):
                     name = unquote(path[len("/actions/"):])
                     if name not in ACTIONS:

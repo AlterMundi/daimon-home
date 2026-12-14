@@ -72,7 +72,7 @@ def records():
                               ("thread-unknown", REF_A, "2026-12-14T08:53:00Z")],
                              {"thread-faro": "7-5"}, STORE, pair_human="human:telegram:1")
     return active_topics(INVENTORY, {"7-2": OBSERVER}, {"7-3": TEMPLATE_CHECKPOINT}, limit=2,
-                         chat_link="https://t.me/example_bot", publications=publications)
+                         continue_link="https://pair.example/interaction/?view=conversation&client=standalone", publications=publications)
 
 
 def ids(messages):
@@ -140,7 +140,7 @@ class DesignedSurfaceTest(unittest.TestCase):
         self.assertNotIn("favorites", root)
         self.assertLess(root.index("topics"), root.index("publications"))
         topic_cards = shown["topics_list"]["children"]
-        self.assertEqual([shown[c + "_title"]["text"] for c in topic_cards], ["### Faro", "### DMK"])
+        self.assertEqual([shown[c + "_title"]["text"] for c in topic_cards], ["**Faro**", "**DMK**"])
         self.assertTrue(all(shown[c]["component"] == "Card" for c in topic_cards))
         self.assertEqual(shown["topic_0_open"]["action"]["event"]["name"], "home.open-topic")
         self.assertEqual(shown["topic_0_pub0_star"]["action"]["event"]["context"]["args"],
@@ -155,9 +155,15 @@ class DesignedSurfaceTest(unittest.TestCase):
         self.assertEqual(shown[card]["component"], "Card")
         self.assertEqual(shown[card + "_image"]["component"], "Image")
         self.assertEqual(shown[card + "_topic"]["action"]["event"]["context"]["args"], {"topic": "7-5"})
-        self.assertIn("Elegido por el daimon", shown[card + "_who"]["text"])
+        self.assertIn("el daimon", shown[card + "_who"]["text"])
         # The star reflects the viewer's own choice.
         self.assertEqual(shown[card + "_star"]["action"]["event"]["context"]["args"]["favorite"], True)
+
+    def test_wide_layout_puts_cards_in_rows(self):
+        shown = ids(project(self.snapshot(), True, topics=records(), now=NOW, viewer="Ada", columns=2))
+        rows = shown["topics_list"]["children"]
+        self.assertEqual(shown[rows[0]]["component"], "Row")
+        self.assertEqual([shown[c].get("weight") for c in shown[rows[0]]["children"]], [1, 1])
 
     def test_topics_are_absent_for_other_viewers(self):
         shown = json.dumps(project({"data": {"publications": []}}, False, topics=None, now=NOW))
@@ -166,10 +172,15 @@ class DesignedSurfaceTest(unittest.TestCase):
     def test_topic_detail(self):
         shown = ids(project_topic(self.snapshot(), records(), "7-5", now=NOW, viewer="Ada"))
         root = shown["root"]["children"]
-        self.assertEqual(root[0], "back")
+        self.assertEqual(root[0], "header")
+        self.assertEqual(shown["header"]["children"][0], "back")
+        self.assertLess(root.index("published"), root.index("status") if "status" in root else 99)
         self.assertLess(root.index("published"), len(root))
-        self.assertEqual(shown["continue"]["action"]["functionCall"]["args"]["url"], "https://t.me/example_bot")
-        self.assertEqual(shown["pub_0_title"]["text"], "### Faro armónico")
+        self.assertEqual(shown["continue_label"]["text"], "Continuar en DaimonApp")
+        self.assertEqual(shown["continue"]["action"]["functionCall"]["args"]["url"],
+                         "https://pair.example/interaction/?view=conversation&client=standalone")
+        self.assertNotIn("Telegram", json.dumps(shown, ensure_ascii=False))
+        self.assertEqual(shown["pub_0_title"]["text"], "**Faro armónico**")
         missing = ids(project_topic(self.snapshot(), records(), "7-99", now=NOW))
         self.assertIn("missing", missing)
 
